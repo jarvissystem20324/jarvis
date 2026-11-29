@@ -328,16 +328,171 @@ class Context:
         return path
 
 
+# --- 14.4.75: only the files you named, and only the output you asked for ------------------
+
+# Asking for a spreadsheet, and asking for a report file. Without either, a
+# folder job answers in the Cowork panel and writes nothing.
+_WANTS_SHEET = re.compile(r"\b(excel|xlsx|spreadsheets?|sheets?|tables?|compare|comparison|side by side|"
+                          r"tablo\w*|çizelge\w*|karşılaştır\w*|e?xcel)\b", re.I)
+_WANTS_REPORT = re.compile(r"\b(report|write[- ]?up|word|docx|document it|rapor\w*|belge (hazırla|oluştur))\b", re.I)
+# Asking for every file, not some.
+_ALL_FILES = re.compile(r"\b(all|every|each|whole|everything|entire|tüm|tümü|hepsi\w*|bütün)\b", re.I)
+# File types by the words people use.
+_TYPE_WORDS = {
+    ".pdf": r"pdfs?", ".docx": r"word|docx?", ".doc": r"word|docx?", ".xlsx": r"excel|xlsx|spreadsheets?",
+    ".xls": r"excel|xls", ".csv": r"csv", ".pptx": r"powerpoint|pptx?|slides?|sunum\w*",
+    ".txt": r"txt|text files?|metin", ".md": r"markdown|md",
+    ".png": r"images?|photos?|pictures?|screenshots?|resim\w*|fotoğraf\w*|png",
+    ".jpg": r"images?|photos?|pictures?|resim\w*|fotoğraf\w*|jpe?g", ".jpeg": r"images?|photos?|pictures?|jpe?g",
+}
+_NAME_WITH_EXT = re.compile(r"[\w\-\.()\[\] ]{1,80}?\.(pdf|docx?|xlsx?|csv|pptx?|txt|md|png|jpe?g|json|html?)\b", re.I)
+_QUOTED = re.compile(r"[\"“”'‘’«»]([^\"“”'‘’«»]{2,80})[\"“”'‘’«»]")
+# Words that are about the job, not about which file.
+_NOT_NAMES = set("""
+a an the and or of in on at to from for with without about into my me our your this that these those it its
+find search look open read summarise summarize summary explain tell show give list check get make create build
+write file files folder folders document documents doc docs called named name names please what which where
+is are was were be has have do does can could would should i you we they all every each any some new old
+compare comparison excel sheet spreadsheet table report pdf pdfs word image images photo photos text
+bul ara aç oku özetle özet anlat göster listele dosya dosyası dosyayı dosyaları dosyalar klasör klasörü klasördeki
+içinde içindeki ve veya bir bu şu ile için adlı isimli olan neler ne nedir nasıl tüm bütün hepsi rapor tablo
+""".split())
+
+
+def _plain(text: str) -> str:
+    return re.sub(r"[_\-\.\s]+", " ", text.lower()).strip()
+
+
+def _goal_words(goal: str) -> str:
+    """The job without its folder: '(folder: …)' and Windows paths removed."""
+    text = re.sub(r"\(folder:[^)]*\)", " ", goal or "", flags=re.I)
+    return _WIN_PATH.sub(" ", text)
+
+
+def named_files(goal: str, files: list[Path]) -> tuple[list[Path], str]:
+    """The files the job asks about, and how they were found.
+
+    By exact name ("offer 2.pdf"), by a quoted name, by type ("the PDFs"), or
+    by words in the name ("the Acme offer" → Acme_offer_2026.pdf). Returns
+    ([], "") when nothing in the job points at particular files.
+    """
+    text = _goal_words(goal)
+    lower = text.lower()
+    # 1. Names with an extension, and quoted names.
+    wanted = [m.group(0).strip(" '\"“”") for m in _NAME_WITH_EXT.finditer(text)]
+    wanted += [m.group(1).strip() for m in _QUOTED.finditer(text)]
+    picked = []
+    for name in wanted:
+        # "summarise acme_offer.txt" also matches from "summarise": try the
+        # name without its leading words, longest first.
+        parts = name.split()
+        for start in range(len(parts)):
+            candidate = " ".join(parts[start:])
+            target = _plain(Path(candidate).stem if Path(candidate).suffix else candidate)
+            found = [f for f in files if f.name.lower() == candidate.lower()] or \
+                [f for f in files if target and target in _plain(f.stem)]
+            if found:
+                picked += found
+                break
+    if picked:
+        return list(dict.fromkeys(picked)), "by name"
+    # 2. By type, then narrowed by words in the name: the files matching the most words win.
+    types = {suffix for suffix, words in _TYPE_WORDS.items() if re.search(rf"\b({words})\b", lower)}
+    pool = [f for f in files if f.suffix.lower() in types] if types else files
+    extensions = {s.lstrip(".") for s in _TYPE_WORDS} | {"txt", "doc", "jpg", "jpeg", "xls", "ppt"}
+    words = [w for w in re.findall(r"[a-z0-9çğıöşü]{3,}", _plain(lower))
+             if w not in _NOT_NAMES and w not in extensions and not w.isdigit()]
+    if words:
+        scores = {f: sum(w in _plain(f.stem) for w in set(words)) for f in pool}
+        best = max(scores.values(), default=0)
+        if best:
+            return [f for f in pool if scores[f] == best], "by the words in their names"
+    if types and pool:
+        return pool, "by type"
+    if _ALL_FILES.search(lower) or re.search(r"\b(the )?(files|documents|dosyalar\w*|belgeler\w*)\b", lower) \
+            and not words:
+        return files, "every file"
+    return [], ""
+
+
 def run_folder(ctx: Context) -> str:
     goal = ctx.job.goal
     folder = find_folder(goal)
     if folder is None:
         raise JobError("Which folder? Name it in the job, e.g. “compare the PDFs in C:\\Users\\you\\Documents\\Offers”.")
-    files = list_files(folder)
-    if not files:
+    everything = list_files(folder)
+    if not everything:
         raise JobError(f"{folder} has no documents I can read (PDF, Word, Excel, PowerPoint, text, CSV, images).")
-    ctx.plan("Decide what to compare", f"Read {len(files)} file(s)", "Build the spreadsheet", "Write the one-page report")
-    ctx.allow(security.READ_FILE, f"{len(files)} file(s) in {folder}\n(their text goes to an AI provider to be read)")
+    files, how = named_files(goal, everything)
+    if not files:
+        # Nothing in the words: let the planner match the request to the file
+        # names (only the names are sent, never the files).
+        listing = "\n".join(p.relative_to(folder).as_posix() for p in everything[:200])
+        pick = ctx.ask_json(
+            f"The user asked: “{_goal_words(goal).strip()}”.\nThese files are in the folder:\n{listing}\n\n"
+            "Which of these files is the user talking about? Return {\"files\": [exact names from the list]}. "
+            "Return an empty list when the request names no particular file.", targets=PLANNER)
+        names = {str(n).strip().lower() for n in (pick.get("files") if isinstance(pick, dict) else None) or []}
+        files = [p for p in everything if p.relative_to(folder).as_posix().lower() in names or p.name.lower() in names]
+        how = "matched to your request"
+    if not files:
+        shown = ", ".join(p.name for p in everything[:12]) + (" …" if len(everything) > 12 else "")
+        raise JobError(f"I couldn't tell which file you mean, so I didn't read anything. Name it — for example "
+                       f"“summarise report.pdf” — or say “all the files”.\nIn {folder.name}: {shown}")
+    files = files[:MAX_FILES]
+    if _WANTS_SHEET.search(_goal_words(goal)):
+        return _folder_table(ctx, goal, folder, files, how, report=bool(_WANTS_REPORT.search(goal)))
+    return _folder_answer(ctx, goal, folder, files, how, report=bool(_WANTS_REPORT.search(goal)))
+
+
+def _folder_answer(ctx: Context, goal: str, folder: Path, files: list[Path], how: str, report: bool) -> str:
+    """Read the named files and answer; a report file only when asked for."""
+    steps = [f"Find the files ({len(files)} {how})", f"Read {len(files)} file(s)", "Answer"]
+    if report:
+        steps.append("Write the report")
+    ctx.plan(*steps)
+    ctx.step(0, "done", ", ".join(p.name for p in files[:6]) + (" …" if len(files) > 6 else ""))
+    ctx.allow(security.READ_FILE, "\n".join(p.name for p in files[:20])
+              + f"\nin {folder}\n(their text goes to an AI provider to be read)")
+    ctx.step(1)
+    parts, unread = [], []
+    budget = 60_000
+    for number, path in enumerate(files, 1):
+        ctx.note(1, f"{number}/{len(files)}: {path.name}", (number - 1) / len(files))
+        text = file_text(path, min(MAX_FILE_CHARS, max(2000, budget // len(files))))
+        if not text.strip():
+            unread.append(path.name)
+            continue
+        wrapped, _ = shield.wrap(text, path.name)
+        parts.append(wrapped)
+    ctx.step(1, "done", f"{len(parts)} read" + (f", {len(unread)} had no readable text" if unread else ""))
+    if not parts:
+        raise JobError("None of those files had text I could read (a scanned PDF needs OCR).")
+    ctx.step(2)
+    answer = ctx.ask(
+        f"{shield.RULE}\nDo what the user asked, using only these files: “{_goal_words(goal).strip()}”.\n"
+        "Answer directly and clearly, naming the file when it matters. Say so when the files don't say. "
+        "Don't make a table or a file unless asked.\n\n" + "\n\n".join(parts))
+    ctx.step(2, "done")
+    if report:
+        ctx.step(3)
+        made = save_markdown(answer if answer.lstrip().startswith("#") else f"# {folder.name}\n\n{answer}",
+                             ctx.job.title or folder.name)
+        for path in made:
+            ctx.output(path)
+        ctx.step(3, "done", made[0].name if made else "")
+    note = f"\n({len(unread)} file(s) had no readable text: {', '.join(unread[:5])})" if unread else ""
+    return answer.strip() + note
+
+
+def _folder_table(ctx: Context, goal: str, folder: Path, files: list[Path], how: str, report: bool) -> str:
+    """You asked for a table or a comparison: one row per file in a spreadsheet."""
+    steps = ["Decide what to compare", f"Read {len(files)} file(s)", "Build the spreadsheet"]
+    if report:
+        steps.append("Write the one-page report")
+    ctx.plan(*steps)
+    ctx.allow(security.READ_FILE, f"{len(files)} file(s) in {folder} ({how})\n"
+              "(their text goes to an AI provider to be read)")
 
     ctx.step(0)
     names = ", ".join(p.name for p in files[:40])
@@ -377,6 +532,11 @@ def run_folder(ctx: Context) -> str:
     sheet = write_sheet(ctx.job.title, columns, rows, folder)
     ctx.output(sheet)
     ctx.step(2, "done", sheet.name)
+    note = f"\n{len(unread)} file(s) had no readable text (a scanned PDF needs OCR): {', '.join(unread[:5])}" \
+        if unread else ""
+    if not report:
+        return (f"Compared {len(rows)} document(s) from {folder.name} on {len(columns)} points: "
+                f"{', '.join(columns)}. The spreadsheet is {sheet.name}.{note}")
 
     ctx.step(3)
     table = "\n".join(f"- {p.name}: " + "; ".join(f"{c}: {v.get(c, 'not stated')}" for c in columns)
@@ -390,8 +550,6 @@ def run_folder(ctx: Context) -> str:
     for path in report:
         ctx.output(path)
     ctx.step(3, "done", report[0].name if report else "")
-    note = f"\n{len(unread)} file(s) had no readable text (a scanned PDF needs OCR): {', '.join(unread[:5])}" \
-        if unread else ""
     return (f"Compared {len(rows)} document(s) from {folder.name} on {len(columns)} points: "
             f"{', '.join(columns)}.{note}")
 

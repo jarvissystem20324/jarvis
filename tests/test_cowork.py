@@ -223,6 +223,10 @@ def test_folder_job_builds_a_spreadsheet_and_report_and_undo_removes_them(base, 
     (folder / "beta.md").write_text("Beta Ltd offer. Price 80 TL, delivery 7 days.", encoding="utf-8")
 
     def answer(prompt, kwargs):
+        if "Which of these files" in prompt:
+            # "the offers" isn't in either file name, so the planner matches it (names only).
+            assert "Offer from Acme" not in prompt
+            return '{"files": ["acme.txt", "beta.md"]}'
         if "Decide how to compare" in prompt:
             assert kwargs.get("targets") == cowork.PLANNER
             return '{"title": "Supplier offers", "columns": ["Supplier", "Price"]}'
@@ -234,7 +238,7 @@ def test_folder_job_builds_a_spreadsheet_and_report_and_undo_removes_them(base, 
         raise AssertionError(prompt[:80])
 
     m, _brain = manager_with(answer)
-    job = m.start(f"compare the offers in {folder} and make a table", wait=True)
+    job = m.start(f"compare the offers in {folder} and make a table and a report", wait=True)
     assert job.status == "done", job.error
     assert [s.status for s in job.steps] == ["done"] * 4 and job.progress == 1.0
     assert any(r.capability is security.READ_FILE for r in allow)
@@ -253,6 +257,72 @@ def test_folder_job_builds_a_spreadsheet_and_report_and_undo_removes_them(base, 
     made = [Path(p) for p in job.outputs]
     assert "Removed" in m.undo(job.id)
     assert not any(p.exists() for p in made)
+
+
+def _offers(tmp_path):
+    folder = tmp_path / "Offers"
+    folder.mkdir()
+    (folder / "acme_offer.txt").write_text("Offer from Acme. Price: 100 TL.", encoding="utf-8")
+    (folder / "beta_offer.md").write_text("Beta Ltd offer. Price 80 TL.", encoding="utf-8")
+    (folder / "holiday photos.txt").write_text("Private notes about a holiday.", encoding="utf-8")
+    return folder
+
+
+def test_a_named_file_is_the_only_one_read_and_no_sheet_is_made(base, allow, tmp_path):
+    """14.4.75: "summarise acme_offer.txt" reads that file and answers; no Excel, no report."""
+    folder = _offers(tmp_path)
+    seen = []
+
+    def answer(prompt, kwargs):
+        seen.append(prompt)
+        return "Acme offers 100 TL."
+
+    m, _brain = manager_with(answer)
+    job = m.start(f"summarise acme_offer.txt (folder: {folder})", kind="folder", wait=True)
+    assert job.status == "done", job.error
+    assert "100 TL" in job.result and job.outputs == []          # answered, nothing written
+    sent = "\n".join(seen)
+    assert "Offer from Acme" in sent and "Beta Ltd" not in sent and "holiday" not in sent
+
+
+def test_words_in_the_name_pick_the_files(base, allow, tmp_path):
+    folder = _offers(tmp_path)
+    files = cowork.list_files(folder)
+    picked, how = cowork.named_files(f"what does the beta offer say (folder: {folder})", files)
+    assert [p.name for p in picked] == ["beta_offer.md"] and how
+    picked, _ = cowork.named_files(f"read all the files in {folder}", files)
+    assert len(picked) == 3
+    picked, _ = cowork.named_files("compare the PDFs", files + [folder / "x.pdf"])
+    assert [p.name for p in picked] == ["x.pdf"]
+
+
+def test_a_vague_job_reads_nothing_and_lists_the_folder(base, allow, tmp_path):
+    folder = _offers(tmp_path)
+
+    def answer(prompt, kwargs):
+        assert "Which of these files" in prompt and "Offer from Acme" not in prompt   # names only
+        return '{"files": []}'
+
+    m, brain = manager_with(answer)
+    job = m.start(f"do something useful (folder: {folder})", kind="folder", wait=True)
+    assert job.status == "failed" and "didn't read anything" in job.error and "acme_offer.txt" in job.error
+
+
+def test_a_table_is_made_only_when_asked(base, allow, tmp_path):
+    folder = _offers(tmp_path)
+
+    def answer(prompt, kwargs):
+        if "Decide how to compare" in prompt:
+            return '{"title": "Offers", "columns": ["Supplier", "Price"]}'
+        if "fill in these fields" in prompt:
+            return '{"Supplier": "x", "Price": "1"}'
+        raise AssertionError(prompt[:80])
+
+    m, _brain = manager_with(answer)
+    job = m.start(f"compare the offer files in {folder} in an excel sheet", wait=True)
+    assert job.status == "done", job.error
+    assert [Path(p).suffix for p in job.outputs] == [".xlsx"]      # the sheet, and no report
+    assert len(job.steps) == 3
 
 
 def test_a_job_asks_first_and_stops_when_refused(base, deny, tmp_path):
