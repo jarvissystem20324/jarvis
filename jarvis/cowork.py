@@ -40,11 +40,12 @@ import urllib.parse
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import kit, library, providers, security, shield
+from . import apps, kit, library, providers, security, shield
 
-KINDS = ("folder", "inbox", "form", "research", "general")
+KINDS = ("folder", "inbox", "form", "research", "general", "scratch", "install", "browse")
 KIND_LABELS = {"folder": "Folder report", "inbox": "Inbox triage", "form": "Form filler",
-               "research": "Research", "general": "Job"}
+               "research": "Research", "general": "Job", "scratch": "Scratch game", "install": "Install",
+               "browse": "Web search"}
 
 PLANNER = (("groq", "openai/gpt-oss-120b"),)
 MAX_FILES = 120
@@ -176,8 +177,22 @@ def find_file(goal: str, suffixes: set[str]) -> Path | None:
     return None
 
 
+# 14.21: jobs on the computer itself.
+_SCRATCH = re.compile(r"\bscratch\b", re.I)
+_INSTALL = re.compile(r"\b(install|download and install|set up|kur|yükle|indir ve kur)\b", re.I)
+_WATCH = re.compile(r"\b(chrome|edge|browser|google it|in front of|search (on|in) (google|the browser)|"
+                    r"tarayıcı\w*|google'?da ara)\b", re.I)
+
+
 def detect_kind(goal: str) -> str:
     text = goal or ""
+    if _SCRATCH.search(text):
+        making = re.search(r"\b(game|project|make|build|create|code|program|oyun\w*|yap\w*)\b", text, re.I)
+        return "install" if _INSTALL.search(text) and not making else "scratch"
+    if _INSTALL.search(text) and apps.known(text) is not None:
+        return "install"
+    if _WATCH.search(text) and re.search(r"\b(search|look up|find|google|ara|bul)\b", text, re.I):
+        return "browse"
     if _FORM.search(text) and (find_url(text) or re.search(r"\bform", text, re.I)):
         return "form"
     if _INBOX.search(text):
@@ -888,8 +903,135 @@ def run_general(ctx: Context) -> str:
     return f"Done in {len(steps)} step(s): “{ctx.job.title}”."
 
 
+# --- 14.21: jobs on the computer: Scratch games, installing programs, a search you can watch ---------
+
+def _live(title: str, lines: list[str]) -> None:
+    """Show the build in the live view, if the window offers one."""
+    from . import screen
+
+    if screen.LIVE is not None:
+        try:
+            screen.LIVE(title, lines)
+        except Exception:
+            pass
+
+
+def _ensure_app(ctx: Context, app: apps.App, index: int) -> bool:
+    """True when `app` is (now) installed; asks before installing."""
+    if apps.is_installed(app):
+        ctx.step(index, "done", f"{app.name} is installed")
+        return True
+    ctx.note(index, f"{app.name} isn't installed — asking you first")
+    try:
+        apps.install(app, context=f"Cowork job #{ctx.job.id}")
+    except apps.AppError as exc:
+        ctx.step(index, "skipped", str(exc))
+        return False
+    ctx.step(index, "done", f"installed {app.name}")
+    return True
+
+
+def run_scratch(ctx: Context) -> str:
+    """'Make a Scratch game where…' → a real .sb3, opened in Scratch."""
+    from . import scratch
+
+    goal = ctx.job.goal
+    ctx.plan("Design the game", "Build the blocks", "Get Scratch ready", "Open it in Scratch")
+    ctx.step(0)
+    spec = scratch.design(ctx.brain, goal, targets=PLANNER)
+    ctx.job.title = spec.title
+    ctx.step(0, "done", f"{spec.template}: {spec.player['emoji']} {spec.player['name']} · "
+                        f"{spec.thing['emoji']} {spec.thing['name']}")
+    ctx.step(1)
+    lines = scratch.describe_blocks(spec)
+    _live(f"Building “{spec.title}” in Scratch blocks", lines)
+    path = ctx.output(scratch.save(spec, kit.output_dir("cowork")))
+    from . import screen
+
+    if screen.LIVE is not None:
+        ctx.wait(min(7.0, sum(len(line) + 6 for line in lines) * 0.012))   # let the blocks type out
+    ctx.step(1, "done", f"{len(lines)} lines of blocks · {path.name}")
+    ctx.step(2)
+    app = apps.known("scratch")
+    ready = _ensure_app(ctx, app, 2) if app else False
+    ctx.step(3)
+    opened = apps.open_file_with(app, path) if ready and app else False
+    if not opened:
+        import webbrowser
+
+        webbrowser.open("https://scratch.mit.edu/projects/editor/")
+        ctx.step(3, "done", "opened Scratch online")
+        return (f"🎮 Made “{spec.title}”. Scratch isn't installed, so I opened Scratch online: choose File → "
+                f"Load from your computer and pick {path}.")
+    ctx.step(3, "done", "opened in Scratch")
+    return (f"🎮 “{spec.title}” is open in Scratch — press the green flag to play. Every block is real, so you "
+            f"can change the speed, the sprites or the rules.\n{spec.instructions}")
+
+
+def run_install(ctx: Context) -> str:
+    goal = ctx.job.goal
+    app = apps.known(goal)
+    ctx.plan("Find the program", "Install it (after you say yes)", "Open it")
+    ctx.step(0)
+    if app is None:
+        query = re.sub(r"\b(please|install|download|and|set up|for me|kur|yükle|indir)\b", " ", goal, flags=re.I)
+        found = apps.search(query.strip())
+        if not found:
+            raise JobError(f"I couldn't find “{query.strip()}” in winget, so nothing was installed.")
+        app = found[0]
+    ctx.job.title = f"Install {app.name}"
+    ctx.step(0, "done", f"{app.name} · {app.winget_id}")
+    if apps.is_installed(app):
+        ctx.step(1, "skipped", "already installed")
+    else:
+        ctx.step(1)
+        try:
+            ctx.step(1, "done", apps.install(app, context=f"Cowork job #{ctx.job.id}"))
+        except apps.AppError as exc:
+            raise JobError(str(exc)) from None
+    ctx.step(2)
+    opened = apps.open_file_with(app)
+    ctx.step(2, "done" if opened else "skipped", "opened" if opened else "open it from the Start menu")
+    return f"✅ {app.name} is installed" + (" and open." if opened else ". Find it in the Start menu.")
+
+
+def run_browse(ctx: Context) -> str:
+    """A search you can watch, then a short answer from the results."""
+    from . import browse, screen, websearch
+
+    goal = ctx.job.goal
+    query = re.sub(r"\b(please|open|use|in|on|with|chrome|edge|the browser|browser|google it|search( for)?|"
+                   r"look up|find|in front of (me|my eyes)|tarayıcıda|ara|bul)\b", " ", goal, flags=re.I)
+    query = re.sub(r"\s+", " ", query).strip(" .,:") or goal
+    ctx.job.title = f"Search: {query[:60]}"
+    ctx.plan("Open the browser and type the search", "Read the top results", "Answer")
+    ctx.step(0)
+    ctx.allow(security.USE_KEYBOARD, f"Open Chrome (or Edge) and type: {query}")
+    hands = screen.Hands(stop_event=ctx.job.stop_event)
+    hands.allowed = True
+    try:
+        name = browse.watch_search(query, hands)
+        ctx.step(0, "done", f"searched in {name}")
+    except (browse.BrowseError, screen.ScreenError) as exc:
+        ctx.step(0, "skipped", str(exc))
+    ctx.step(1)
+    try:
+        results = websearch.search(query, limit=5)
+    except Exception:
+        results = []
+    material = "\n\n".join(f"{r.title}\n{r.url}\n{getattr(r, 'snippet', '')}" for r in results)[:8000]
+    ctx.step(1, "done", f"{len(results)} result(s)")
+    ctx.step(2)
+    if not results:
+        return f"🔎 I searched for “{query}” in the browser; the results are on your screen."
+    answer = ctx.ask(f"{shield.RULE}\nAnswer briefly from these search results: “{query}”. Name the sources.\n\n"
+                     + shield.wrap(material, "search results")[0])
+    ctx.step(2, "done")
+    return f"🔎 Searched “{query}” — the results are open in the browser.\n\n{answer.strip()}"
+
+
 RUNNERS = {"folder": run_folder, "inbox": run_inbox, "form": run_form, "research": run_research,
-           "general": run_general}
+           "general": run_general, "scratch": run_scratch, "install": run_install, "browse": run_browse}
 
 
 # --- the manager ------------------------------------------------------------------------------

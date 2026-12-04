@@ -102,10 +102,20 @@ CHANGE_SETTING = Capability(
     "change_setting", "Change a Windows setting",
     "Only the setting shown changes, and the same command switches it back.",
 )
+INSTALL_APP = Capability(
+    "install_app", "Install a program on this PC",
+    "It comes from winget, Microsoft's own package source, from the publisher shown. "
+    "Installing means accepting that program's licence. You can uninstall it from Windows Settings → Apps.",
+)
+USE_KEYBOARD = Capability(
+    "use_keyboard", "Let Cowork open an app and type in it",
+    "You'll see JARVIS's cursor show where it works. It never presses Submit, Send or Pay. "
+    "Push the mouse into the top-left corner to stop it at once.",
+)
 
 ALL_CAPABILITIES = (
     RUN_COMMAND, WRITE_FILE, DELETE_FILE, READ_SCREEN,
-    READ_FILE, SEND_CODE, RUN_TESTS, NETWORK, RUN_AGENT, CHANGE_SETTING,
+    READ_FILE, SEND_CODE, RUN_TESTS, NETWORK, RUN_AGENT, CHANGE_SETTING, INSTALL_APP, USE_KEYBOARD,
 )
 BY_NAME = {c.name: c for c in ALL_CAPABILITIES}
 

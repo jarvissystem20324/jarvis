@@ -35,6 +35,10 @@ COMMIT_WORDS = re.compile(
 # The corner that stops everything: this many pixels from the top-left.
 FAILSAFE_PIXELS = 4
 MAX_SHOT_WIDTH = 1280
+# 14.21: set by the window to draw JARVIS's cursor: POINTER(x, y, label, action).
+POINTER = None
+# 14.21: set by the window for the live build view: LIVE(title, lines).
+LIVE = None
 
 
 class ScreenError(Exception):
@@ -130,11 +134,45 @@ def copy_image(image) -> None:  # pragma: no cover - the real clipboard
 class Hands:
     """Click, type and scroll — only after `allowed` is set, never on a commit."""
 
-    def __init__(self, stop_event=None, backend=None) -> None:
+    def __init__(self, stop_event=None, backend=None, pointer=None) -> None:
         self.allowed = False
         self.stop_event = stop_event
         self.backend = backend or (_WindowsInput() if sys.platform == "win32" else None)
         self.done: list[str] = []
+        # 14.21: JARVIS's own cursor. pointer(x, y, label, action) shows where
+        # the next click or typing happens, before it happens.
+        self.pointer = pointer if pointer is not None else POINTER
+
+    def show(self, x: int, y: int, label: str = "", action: str = "point") -> None:
+        if self.pointer is not None:
+            try:
+                self.pointer(int(x), int(y), label, action)
+            except Exception:
+                pass
+
+    def hotkey(self, *keys: str, label: str = "") -> None:
+        """A shortcut such as ('ctrl', 'l'). Never Enter: that's press_enter's job."""
+        self._check(label)
+        self.backend.hotkey(*keys)
+        self.done.append("press " + "+".join(keys))
+        time.sleep(0.25)
+
+    def press_enter(self, label: str) -> None:
+        """Enter, for a search box only. `label` says what it runs, and a
+        label that reads like Submit/Send/Pay is refused like any click."""
+        self._check(label)
+        self.backend.enter()
+        self.done.append(f"press Enter ({label})")
+        time.sleep(0.3)
+
+    def type_visibly(self, text: str, label: str = "", per_char: float = 0.045) -> None:
+        """Type slowly enough to watch, without selecting what was there."""
+        self._check(label)
+        for ch in text:
+            self._check(label)
+            self.backend.type(ch)
+            time.sleep(per_char)
+        self.done.append(f"type into {label or 'field'}")
 
     def _check(self, label: str = "") -> None:
         if not self.allowed:
@@ -158,6 +196,7 @@ class Hands:
             width, height = self.backend.screen_size()
             if width and height and space[0] and space[1]:
                 x, y = round(x * width / space[0]), round(y * height / space[1])
+        self.show(x, y, label, "click")
         self.backend.click(x, y)
         self.done.append(f"click {label or ''} at {x},{y}".strip())
         time.sleep(0.15)
@@ -234,6 +273,18 @@ class _WindowsInput:  # pragma: no cover - drives the real mouse and keyboard
 
     def scroll(self, clicks: int) -> None:
         self._send(self._mouse(0x0800, int(clicks) * 120))
+
+    KEYS = {"ctrl": 0x11, "shift": 0x10, "alt": 0x12, "win": 0x5B, "tab": 0x09, "esc": 0x1B, "f6": 0x75}
+
+    def hotkey(self, *keys: str) -> None:
+        codes = [self.KEYS.get(k.lower(), ord(k.upper()) if len(k) == 1 else 0) for k in keys]
+        codes = [c for c in codes if c]
+        up = 0x0002
+        self._send(*[self._key(c) for c in codes], *[self._key(c, flags=up) for c in reversed(codes)])
+        time.sleep(0.05)
+
+    def enter(self) -> None:
+        self._send(self._key(0x0D), self._key(0x0D, flags=0x0002))
 
     def select_all(self) -> None:
         ctrl, a, up = 0x11, 0x41, 0x0002

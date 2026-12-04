@@ -164,6 +164,8 @@ class JarvisApp(EightUI, TenUI, ctk.CTk):
 
         self._tray = Tray(self)
         self.bind("<Unmap>", self._maybe_to_tray, add="+")
+        # 14.21: JARVIS's cursor, the live build view, and live coding in the Code tab.
+        self._install_live_hooks()
         self._bind_shortcuts()
         self._append_message("JARVIS", self.jarvis.greet(), is_user=False)
         self._report_env_migration()
@@ -3190,6 +3192,37 @@ class JarvisApp(EightUI, TenUI, ctk.CTk):
     def _update_ready(self, info, path: Path) -> None:
         self.status_label.configure(text=f"v{info.version} is ready to install.")
         UpdateDialog(self, info, downloaded=path)
+
+    # --- 14.21: watching JARVIS work --------------------------------------------
+
+    def _install_live_hooks(self) -> None:
+        """Cowork and the coding agent run on worker threads; these hand what
+        they do to the Tk thread: the cursor, the live view, live coding."""
+        from jarvis import agent as agent_module, screen
+        from ui.liveview import LiveView
+        from ui.pointer import Pointer
+
+        self._pointer = Pointer(self, COLORS["accent"])
+        self._liveview = LiveView(self, COLORS)
+
+        def pointer(x, y, label="", action="point"):
+            safe_after(self, lambda: self._pointer.move(x, y, label, action))
+            if threading.current_thread() is not threading.main_thread():
+                time.sleep(0.5)        # let the cursor arrive before the click or the typing
+
+        def live(title, lines):
+            safe_after(self, lambda: self._liveview.show(title, list(lines)))
+
+        def wrote(target, body):
+            def show():
+                page = getattr(self, "pages", {}).get("code")
+                if page is not None and hasattr(page, "live_type"):
+                    page.live_type(target, body)
+            safe_after(self, show)
+
+        screen.POINTER = pointer
+        screen.LIVE = live
+        agent_module.ON_WRITE = wrote
 
     # --- 14.4: minimize to tray ------------------------------------------------
 

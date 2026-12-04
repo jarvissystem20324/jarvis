@@ -38,6 +38,9 @@ from . import security
 # A runaway loop is the failure mode that matters, so it is bounded twice:
 # by the plan the user approved and by this.
 MAX_STEPS = 24
+# 14.21: set by the window: ON_WRITE(path, contents) after each file is
+# written, so the Code tab can type it out in front of you.
+ON_WRITE = None
 # Untracked files that are never anyone's work in progress.
 _CLUTTER = re.compile(r"(^|/)(__pycache__|\.pytest_cache)(/|$)|\.pyc$|\.jarvis-\d{8}_\d{6}\.bak$")
 MAX_FIX_ROUNDS = 4
@@ -777,6 +780,11 @@ class Agent:
         except OSError as exc:
             raise AgentError(f"Writing {step.target} failed: {exc}")
 
+        if ON_WRITE is not None:
+            try:
+                ON_WRITE(step.target, body)
+            except Exception:
+                pass
         if first:
             self.written.append((path, backup))
             security.audit.record("agent write", step.target,

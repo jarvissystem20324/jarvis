@@ -263,6 +263,41 @@ class SimpleCodePage(Page):
 
         self._view(write)
 
+    def live_type(self, target: str, body: str) -> None:
+        """14.21: the agent just wrote `target`; type it out in the code viewer."""
+        try:
+            if self.panel_view != "files":
+                self.show_panel("files")
+            self.file_name.configure(text=f"✍  writing {target}…")
+            self._viewing = str(Path(self.folder) / target) if self.folder else target
+        except Exception:
+            return
+        box = getattr(self.viewer, "_textbox", self.viewer)
+        language = LANGUAGES.get(Path(target).suffix.lower(), "")
+        lines = body.splitlines()
+        self._live_token = token = object()
+        self.viewer.configure(state="normal")
+        box.delete("1.0", "end")
+        # A long file types faster, so every file finishes in a few seconds.
+        per_line = max(8, min(60, 4000 // max(1, len(lines))))
+
+        def step(i: int) -> None:
+            if getattr(self, "_live_token", None) is not token:
+                return
+            try:
+                if i >= len(lines):
+                    self.viewer.configure(state="disabled")
+                    self.file_name.configure(text=f"✓  {target}")
+                    return
+                self.viewer.configure(state="normal")
+                render._code_line(box, lines[i] + "\n", language)
+                box.see("end")
+                self.after(per_line, lambda: step(i + 1))
+            except tkinter.TclError:
+                pass
+
+        step(0)
+
     def _show_changes(self) -> None:
         agent = self._agent()
         changes = list(getattr(agent, "changes", []) or [])

@@ -43,6 +43,18 @@ os.environ["JARVIS_AUTO_COMMANDS"] = "off"
 
 
 @pytest.fixture(autouse=True)
+def _no_live_hooks_between_tests():
+    """14.21: a window installs the cursor, live view and live-coding hooks;
+    they must not outlive its test."""
+    yield
+    from jarvis import agent, screen
+
+    screen.POINTER = None
+    screen.LIVE = None
+    agent.ON_WRITE = None
+
+
+@pytest.fixture(autouse=True)
 def _windows_stay_out_of_sight(monkeypatch):
     """Test windows are real windows; they must never appear over the developer's work.
 
