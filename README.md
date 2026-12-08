@@ -747,4 +747,4 @@ main.py           CLI entry point
 
 ## License
 
-Copyright (c) 2026 JARVİS.co. All rights reserved. JARVIS is proprietary software: you may view this code and use the official app, but copying, changing or redistributing it needs written permission. See [LICENSE](LICENSE).
+Copyright (c) 2026 Ahmed Zahid Dilmen. All rights reserved. JARVIS is proprietary software: you may view this code and use the official app, but copying, changing or redistributing it needs written permission. See [LICENSE](LICENSE).
