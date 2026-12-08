@@ -1,0 +1,41 @@
+JARVIS — Proprietary License
+
+Copyright (c) 2026 JARVİS.co. All rights reserved.
+
+This repository and everything in it — the source code, the compiled
+application (JARVIS.exe and JARVIS-Setup.exe), the add-ons, the logo and
+icons, the designs, the documentation and the training data and scripts —
+(together, "the Software") are the property of JARVİS.co.
+
+1. You may view the source code in this repository for personal reference.
+
+2. You may download, install and use the official released application,
+   as published by JARVİS.co, for your own personal or internal business
+   use.
+
+3. Except as allowed in 1 and 2, you may not, without prior written
+   permission from JARVİS.co:
+     - copy, modify, translate or create derivative works of the Software;
+     - redistribute, sublicense, sell, rent, lend or host the Software or
+       any part of it, in source or compiled form;
+     - use the Software, or any part of it, in another product or service,
+       including a competing one;
+     - remove or alter any copyright notice, trademark or this license;
+     - use the JARVIS name or logo to identify any other product.
+
+4. Third-party components. The Software uses open-source libraries and
+   connects to AI models and services made by others. Those components
+   remain under their own licenses and terms, which this license does not
+   change. Nothing here grants rights to them beyond what their own
+   licenses give.
+
+5. No warranty. The Software is provided "as is", without warranty of any
+   kind, express or implied, including fitness for a particular purpose
+   and non-infringement. To the maximum extent permitted by law, JARVİS.co
+   is not liable for any damages arising from the use of the Software.
+
+6. Any use not expressly permitted by this license is prohibited. If you
+   break these terms, your permission to use the Software ends at once.
+
+For permission requests, contact JARVİS.co through the repository owner on
+GitHub.
