@@ -8,8 +8,11 @@ import 'package:flutter/material.dart';
 import '../core/account.dart';
 import '../core/ai.dart';
 import '../core/store.dart';
+import '../core/updates.dart';
+import 'images_screen.dart';
 import 'settings_screen.dart';
 import 'theme.dart';
+import 'update_prompt.dart';
 
 class ChatScreen extends StatefulWidget {
   const ChatScreen({super.key});
@@ -33,6 +36,19 @@ class _ChatScreenState extends State<ChatScreen> {
     super.initState();
     _loadChats();
     _autoSync();
+    _checkUpdate();
+  }
+
+  // Once a day, quietly: a newer JARVIS on GitHub gets a short note with what's new.
+  Future<void> _checkUpdate() async {
+    try {
+      final update = await checkForUpdate(quiet: true);
+      if (update != null && mounted) await showUpdate(context, update);
+    } catch (_) {/* offline: try again tomorrow */}
+  }
+
+  Future<void> _openImages([String prompt = '']) async {
+    await Navigator.push(context, MaterialPageRoute(builder: (_) => ImagesScreen(prompt: prompt)));
   }
 
   Future<void> _loadChats() async {
@@ -90,6 +106,13 @@ class _ChatScreenState extends State<ChatScreen> {
   Future<void> _send() async {
     final text = _input.text.trim();
     if (text.isEmpty || _busy) return;
+    // "/image a cat astronaut" goes straight to Image Gen with the description filled in.
+    final image = RegExp(r'^/(?:image|img|draw)\s*(.*)$', caseSensitive: false, dotAll: true).firstMatch(text);
+    if (image != null) {
+      _input.clear();
+      await _openImages(image.group(1)!.trim());
+      return;
+    }
     _input.clear();
     setState(() {
       _messages.add({'role': 'user', 'content': text});
@@ -131,6 +154,11 @@ class _ChatScreenState extends State<ChatScreen> {
               ),
             ),
             IconButton(
+              tooltip: 'Image Gen',
+              icon: const Icon(Icons.image_outlined),
+              onPressed: () => _openImages(_input.text.trim()),
+            ),
+            IconButton(
               icon: const Icon(Icons.settings_outlined),
               onPressed: () async {
                 await Navigator.push(context, MaterialPageRoute(builder: (_) => const SettingsScreen()));
@@ -148,6 +176,14 @@ class _ChatScreenState extends State<ChatScreen> {
                 onTap: () {
                   _newChat();
                   Navigator.pop(context);
+                },
+              ),
+              ListTile(
+                leading: const Icon(Icons.image_outlined, color: accent),
+                title: const Text('Image Gen'),
+                onTap: () {
+                  Navigator.pop(context);
+                  _openImages();
                 },
               ),
               const Divider(color: accentDim),

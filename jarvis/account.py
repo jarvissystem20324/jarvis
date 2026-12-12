@@ -456,6 +456,7 @@ class LocalData:
         names = {getattr(value, "key_env", "") for value in vars(providers).values()}
         names = {n for n in names if isinstance(n, str) and n}
         names.add("FIRECRAWL_API_KEY")
+        names.add("CLOUDFLARE_ACCOUNT_ID")      # 15.0.2: with the token, the phone's pictures use Cloudflare FLUX
         return sorted(names)
 
     def items(self):

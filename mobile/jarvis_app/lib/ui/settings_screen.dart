@@ -5,8 +5,10 @@ import 'package:flutter/material.dart';
 
 import '../core/account.dart';
 import '../core/store.dart';
+import '../core/updates.dart';
 import 'account_screen.dart';
 import 'theme.dart';
+import 'update_prompt.dart';
 
 const _labels = {
   'GROQ_API_KEY': 'Groq (free) — console.groq.com/keys',
@@ -15,6 +17,9 @@ const _labels = {
   'INCEPTION_API_KEY': 'Inception Mercury',
   'NVIDIA_API_KEY': 'NVIDIA NIM (free)',
   'MISTRAL_API_KEY': 'Mistral',
+  'CLOUDFLARE_API_TOKEN': 'Cloudflare token (free, for pictures)',
+  'CLOUDFLARE_ACCOUNT_ID': 'Cloudflare account ID (for pictures)',
+  'POLLINATIONS_API_KEY': 'Pollinations key (free, for pictures) — enter.pollinations.ai',
 };
 
 class SettingsScreen extends StatefulWidget {
@@ -28,6 +33,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
   final _fields = {for (final k in _labels.keys) k: TextEditingController()};
   Account? _account;
   String _saved = '';
+  String _version = '';
+  String _updateStatus = '';
+  bool _checking = false;
 
   @override
   void initState() {
@@ -38,7 +46,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
   Future<void> _load() async {
     final keys = await Store.keys();
     final account = await Account.load();
+    final version = await appVersion();
     setState(() {
+      _version = version;
       for (final e in _fields.entries) {
         e.value.text = keys[e.key] ?? '';
       }
@@ -54,6 +64,22 @@ class _SettingsScreenState extends State<SettingsScreen> {
     }
     await Store.saveKeys(keys);
     setState(() => _saved = 'Saved on this phone.');
+  }
+
+  Future<void> _checkNow() async {
+    setState(() {
+      _checking = true;
+      _updateStatus = 'Checking…';
+    });
+    try {
+      final update = await checkForUpdate();
+      setState(() => _updateStatus = update == null ? 'You have the latest JARVIS.' : 'JARVIS ${update.version} is available.');
+      if (update != null && mounted) await showUpdate(context, update);
+    } catch (e) {
+      setState(() => _updateStatus = "Couldn't check: no connection to GitHub.");
+    } finally {
+      if (mounted) setState(() => _checking = false);
+    }
   }
 
   @override
@@ -76,6 +102,17 @@ class _SettingsScreenState extends State<SettingsScreen> {
               await Navigator.push(context, MaterialPageRoute(builder: (_) => const AccountScreen()));
               await _load();
             },
+          ),
+        ),
+        const SizedBox(height: 12),
+        Card(
+          color: panel,
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+          child: ListTile(
+            leading: const Icon(Icons.system_update, color: accent),
+            title: Text('JARVIS ${_version.isEmpty ? '' : _version}'),
+            subtitle: Text(_updateStatus.isEmpty ? 'Checks for updates once a day.' : _updateStatus),
+            trailing: TextButton(onPressed: _checking ? null : _checkNow, child: const Text('Check now')),
           ),
         ),
         const SizedBox(height: 20),

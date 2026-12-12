@@ -1,7 +1,9 @@
 name: jarvis_app
 description: JARVIS for Android — chat with your own AI keys, and sync chats and keys with your JARVIS account, end-to-end encrypted.
 publish_to: "none"
-version: 15.0.0+1
+# Build number = major*1000000 + minor*1000 + patch (15.0.2 -> 15000002), so it always goes up,
+# also past the per-ABI APKs Flutter numbers 1001/2001/4001 (the first phone installs).
+version: 15.0.2+15000002
 
 environment:
   sdk: ">=3.5.0 <4.0.0"
@@ -13,6 +15,9 @@ dependencies:
   cryptography: ^2.7.0
   flutter_secure_storage: ^9.2.2
   path_provider: ^2.1.4
+  url_launcher: ^6.3.3
+  package_info_plus: ^9.0.1
+  share_plus: ^12.0.2
 
 dev_dependencies:
   flutter_test:

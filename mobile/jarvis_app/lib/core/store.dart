@@ -13,6 +13,8 @@ const _secure = FlutterSecureStorage(aOptions: AndroidOptions(encryptedSharedPre
 const keyNames = [
   'GROQ_API_KEY', 'GEMINI_API_KEY', 'OPENROUTER_API_KEY', 'INCEPTION_API_KEY', 'NVIDIA_API_KEY',
   'MISTRAL_API_KEY', 'OPENAI_API_KEY', 'LLMSRELAY_API_KEY', 'POLLINATIONS_API_KEY',
+  // For pictures: Cloudflare's FLUX needs the token and the account ID.
+  'CLOUDFLARE_API_TOKEN', 'CLOUDFLARE_ACCOUNT_ID',
 ];
 
 class Store {
