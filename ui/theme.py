@@ -192,9 +192,14 @@ def round_everything(ctk) -> None:
     every button a pill whatever its size. A button that asks for a small
     radius (the old 6-8 px look) is rounded too; 0 is kept, since that is a
     deliberate flat strip, not a leftover default.
+
+    Drop-down menus are the exception: CTkOptionMenu pads its text by its
+    corner radius, so 999 stretched every menu ~1000 px wide and pushed the
+    Generate Image button off the Image page (15.0.1). 14 is already a full
+    pill at a menu's 28 px height.
     """
     theme = ctk.ThemeManager.theme
-    for name, radius in (("CTkButton", 999), ("CTkOptionMenu", 999), ("CTkSegmentedButton", 999),
+    for name, radius in (("CTkButton", 999), ("CTkOptionMenu", 14), ("CTkSegmentedButton", 999),
                          ("CTkEntry", 14), ("CTkComboBox", 14), ("CTkTextbox", 14), ("CTkFrame", 12),
                          ("CTkCheckBox", 7), ("CTkProgressBar", 999), ("CTkSlider", 999)):
         try:

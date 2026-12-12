@@ -86,6 +86,27 @@ def test_buttons_are_round(app):
 
 
 @needs_display
+def test_menus_keep_their_size_so_generate_image_stays_on_screen(app):
+    """15.0.1: a 999 radius pads a drop-down's text by 999 px, which pushed Quality, Style
+    and the Generate Image button off the Image page."""
+    import customtkinter as ctk
+
+    holder = ctk.CTkFrame(app)
+    holder.place(x=0, y=0)
+    menu = ctk.CTkOptionMenu(holder, values=["Square (1024x1024)"], width=190)
+    menu.pack()
+    app.update()
+    assert menu.winfo_reqwidth() < 400
+    holder.destroy()
+    app.geometry("1280x800")
+    app.update()
+    row = app.generate_btn.master
+    app.size_menu.update_idletasks()
+    needed = sum(child.winfo_reqwidth() for child in row.winfo_children()) + 60
+    assert needed < 1280 - 300, f"the Image page's first row needs {needed}px"
+
+
+@needs_display
 def test_modern_chat_has_bubbles_and_no_labels(app, monkeypatch):
     monkeypatch.setenv("JARVIS_CHAT_STYLE", "claude")
     app._configure_tags()
