@@ -117,6 +117,7 @@ class SettingsWindow(ctk.CTkToplevel):
         body.pack(fill="both", expand=True, padx=20, pady=(0, 12))
         self.body = body
 
+        self._add_account_section(body)
         for env_name, label, where, free in FIELDS:
             self._add_row(body, env_name, label, where, free)
 
@@ -144,6 +145,33 @@ class SettingsWindow(ctk.CTkToplevel):
         self._refresh_summary()
         self.after(220, self.lift)
         self.after(240, self.focus_force)
+
+    def _add_account_section(self, parent) -> None:
+        """15.0: the optional JARVIS account — sync chats and keys, end-to-end encrypted."""
+        from jarvis import account
+
+        row = ctk.CTkFrame(parent, fg_color=self.colors["bg"], corner_radius=12)
+        row.pack(fill="x", padx=10, pady=(10, 6))
+        acct = account.Account()
+        text = (f"JARVIS account: {acct.email}" if acct.signed_in else
+                "JARVIS account (optional): sync your chats and keys to your other devices")
+        self.account_label = ctk.CTkLabel(row, text=text, anchor="w", justify="left", wraplength=380,
+                                          font=ctk.CTkFont(size=12, weight="bold"), text_color=self.colors["text"])
+        self.account_label.pack(side="left", padx=12, pady=10)
+
+        def refresh():
+            fresh = account.Account()
+            self.account_label.configure(text=f"JARVIS account: {fresh.email}" if fresh.signed_in else
+                                         "JARVIS account (optional): sync your chats and keys to your other devices")
+
+        def open_window():
+            from ui.accountui import AccountWindow
+
+            AccountWindow(self, self.colors, on_change=refresh)
+
+        ctk.CTkButton(row, text="Manage" if acct.signed_in else "Set up", width=90, height=30,
+                      fg_color=self.colors["accent_dim"], hover_color=self.colors["accent"],
+                      command=open_window).pack(side="right", padx=10)
 
     def _add_row(self, parent, env_name: str, label: str, where: str, free: bool) -> None:
         row = ctk.CTkFrame(parent, fg_color="transparent")

@@ -107,12 +107,18 @@ def cpu_temperature() -> float | None:
 
 def snapshot() -> dict:
     """What the PC page shows every couple of seconds (cheap parts only)."""
+    # 15.0: from the one shared sampler, so this page, Home and the status bar
+    # agree with each other and with Task Manager.
+    from .. import sysmon
+
+    stats = sysmon.latest()
     mem = psutil.virtual_memory()
     battery = psutil.sensors_battery() if hasattr(psutil, "sensors_battery") else None
-    return {"cpu": psutil.cpu_percent(None), "cores": psutil.cpu_percent(None, percpu=True), "ram": mem.percent,
-            "ram_used": mem.used, "ram_total": mem.total,
+    return {"cpu": stats.get("cpu", 0.0), "cores": stats.get("cores") or [], "ram": mem.percent,
+            "ram_used": mem.total - mem.available, "ram_total": mem.total,
             "battery": battery.percent if battery else None, "plugged": battery.power_plugged if battery else None,
-            "net": psutil.net_io_counters()}
+            "net": stats.get("net") or psutil.net_io_counters(),
+            "drive_used": stats.get("drive_used"), "disk_busy": stats.get("disk_busy")}
 
 
 # --- battery and disks -------------------------------------------------------------------------

@@ -30,6 +30,8 @@ hiddenimports = [
     # 14.4: the tray icon; pystray picks its Windows backend at runtime.
     "pystray",
     "pystray._win32",
+    # 15.0: Task Manager's CPU counter, opened inside jarvis/sysmon.py.
+    "win32pdh",
 ]
 
 # customtkinter ships its theme JSON as package data.

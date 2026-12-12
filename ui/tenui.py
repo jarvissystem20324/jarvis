@@ -289,21 +289,18 @@ class TenUI:
             labels = self._status_labels
             info = BY_KEY.get(getattr(self, "active_tab", "chat"))
             labels["page"].configure(text=f"{info.icon} {info.label}" if info else "")
-            labels["cpu"].configure(text=f"CPU {psutil.cpu_percent(None):.0f}%")
-            labels["ram"].configure(text=f"RAM {psutil.virtual_memory().percent:.0f}%")
+            # 15.0: one shared sampler (jarvis/sysmon), the same numbers as Task Manager.
+            from jarvis import sysmon
+
+            stats = sysmon.latest(wait=0)
+            if stats:
+                labels["cpu"].configure(text=f"CPU {stats['cpu']:.0f}%")
+                labels["ram"].configure(text=f"RAM {stats['ram']:.0f}%")
+                labels["net"].configure(text=f"↓ {_rate(stats['net_down'])}  ↑ {_rate(stats['net_up'])}")
             battery = psutil.sensors_battery() if hasattr(psutil, "sensors_battery") else None
             if battery is not None:
                 plug = "⚡" if battery.power_plugged else "🔋"
                 labels["battery"].configure(text=f"{plug} {battery.percent:.0f}%")
-            io = psutil.net_io_counters()
-            now = time.monotonic()
-            if self._net_last is not None:
-                then, rx, tx = self._net_last
-                span = max(0.1, now - then)
-                down = (io.bytes_recv - rx) / span
-                up = (io.bytes_sent - tx) / span
-                labels["net"].configure(text=f"↓ {_rate(down)}  ↑ {_rate(up)}")
-            self._net_last = (now, io.bytes_recv, io.bytes_sent)
             labels["clock"].configure(text=time.strftime("%a %d %b  %H:%M"))
         except Exception:
             pass

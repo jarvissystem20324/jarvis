@@ -25,3 +25,8 @@ addons/.seeded
 # Test-run artifacts.
 .coverage
 htmlcov/
+
+# JARVIS 2.5 training data (built locally, never committed)
+training/out/
+training/jarvis-2.5-training-kit.zip
+training/jarvis-2.5-lite*

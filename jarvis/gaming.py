@@ -242,9 +242,10 @@ def sample() -> dict:
     """CPU, memory, GPU (NVIDIA's own numbers where present) and network round trip."""
     import psutil
 
+    from . import sysmon
     from .ten import system
 
-    data = {"cpu": psutil.cpu_percent(interval=None), "ram": psutil.virtual_memory().percent,
+    data = {"cpu": sysmon.latest().get("cpu", 0.0), "ram": psutil.virtual_memory().percent,
             "gpu": None, "gpu_temp": None, "vram": None, "ping": ping()}
     gpus = system.nvidia()
     if gpus:

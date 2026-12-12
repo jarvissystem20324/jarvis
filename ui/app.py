@@ -166,6 +166,10 @@ class JarvisApp(EightUI, TenUI, ctk.CTk):
         self.bind("<Unmap>", self._maybe_to_tray, add="+")
         # 14.21: JARVIS's cursor, the live build view, and live coding in the Code tab.
         self._install_live_hooks()
+        # 15.0: with a JARVIS account, chats and keys sync on their own.
+        self.after(8000, self._auto_sync)
+        # 15.0: usage time, only for accounts that ticked "share my usage".
+        self.after(self.USAGE_EVERY_MS, self._log_usage)
         self._bind_shortcuts()
         self._append_message("JARVIS", self.jarvis.greet(), is_user=False)
         self._report_env_migration()
@@ -2096,7 +2100,9 @@ class JarvisApp(EightUI, TenUI, ctk.CTk):
             "Worth knowing:\n"
             "  • The mode button picks how hard it thinks — Low is fastest\n"
             "  • /help lists every command, /keys the shortcuts\n"
-            "  • Anything that touches your files asks first\n\n"
+            "  • Anything that touches your files asks first\n"
+            "  • Optional: a free JARVIS account syncs your chats and keys to your other devices, "
+            "encrypted on this PC first (Settings → JARVIS account). JARVIS works fully without one.\n\n"
             "/setup shows this again."
         )
 
@@ -3192,6 +3198,74 @@ class JarvisApp(EightUI, TenUI, ctk.CTk):
     def _update_ready(self, info, path: Path) -> None:
         self.status_label.configure(text=f"v{info.version} is ready to install.")
         UpdateDialog(self, info, downloaded=path)
+
+    # --- 15.0: automatic sync ------------------------------------------------------
+
+    AUTO_SYNC_EVERY_MS = 10 * 60 * 1000
+    USAGE_EVERY_MS = 5 * 60 * 1000
+
+    def _log_usage(self) -> None:
+        """Every 5 minutes JARVIS is open, add 5 minutes to today's total — only for a
+        signed-in account that agreed. Minutes, continent, platform, version: nothing else."""
+        from jarvis import account
+
+        try:
+            self.after(self.USAGE_EVERY_MS, self._log_usage)
+        except tkinter.TclError:
+            return
+
+        def work():
+            try:
+                acct = account.Account()
+                if acct.signed_in and acct.share_usage:
+                    acct.log_usage(self.USAGE_EVERY_MS // 60000)
+            except Exception:
+                pass            # quietly: the next round tries again
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _auto_sync(self) -> None:
+        """Sync quietly when signed in: a few seconds after start, then every 10 minutes.
+        Never a dialog: a failure only shows on the status line, and the next round tries again."""
+        from jarvis import account
+
+        try:
+            self.after(self.AUTO_SYNC_EVERY_MS, self._auto_sync)
+        except tkinter.TclError:
+            return
+        try:
+            acct = account.Account()
+        except Exception:
+            return
+        if not acct.signed_in or getattr(self, "_syncing", False):
+            return
+        self._syncing = True
+
+        def work():
+            try:
+                result = acct.sync(account.LocalData())
+                acct.state["last_sync_at"] = time.time()
+                account.STATE.save(acct.state)
+                text = f"Synced ({result['pulled']} in, {result['pushed']} up)" if any(result.values()) else ""
+            except Exception as exc:
+                text = f"Sync didn't work this time: {str(exc)[:80]}"
+            finally:
+                self._syncing = False
+
+            def show():
+                if text:
+                    try:
+                        self.status_label.configure(text=text)
+                    except tkinter.TclError:
+                        pass
+                if text.startswith("Synced") and "in," in text and not text.startswith("Synced (0 in"):
+                    try:
+                        self._refresh_chat_list()
+                    except Exception:
+                        pass
+            safe_after(self, show)
+
+        threading.Thread(target=work, daemon=True).start()
 
     # --- 14.21: watching JARVIS work --------------------------------------------
 

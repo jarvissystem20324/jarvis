@@ -1,0 +1,23 @@
+name: jarvis_app
+description: JARVIS for Android — chat with your own AI keys, and sync chats and keys with your JARVIS account, end-to-end encrypted.
+publish_to: "none"
+version: 15.0.0+1
+
+environment:
+  sdk: ">=3.5.0 <4.0.0"
+
+dependencies:
+  flutter:
+    sdk: flutter
+  http: ^1.2.2
+  cryptography: ^2.7.0
+  flutter_secure_storage: ^9.2.2
+  path_provider: ^2.1.4
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^5.0.0
+
+flutter:
+  uses-material-design: true

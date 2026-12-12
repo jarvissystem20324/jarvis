@@ -101,14 +101,16 @@ class HomePage(Hub):
         if "system" in shown:
             card = self.card("This PC", icon="🖥")
             self.bars = {}
-            for key in ("CPU", "RAM", "Disk", "Battery"):
+            # 15.0: two disk meters with names that say what they are — how full
+            # the system drive is, and how busy the disks are (Task Manager's Disk).
+            for key in ("CPU", "RAM", "C: full", "Disk busy", "Battery"):
                 row = ctk.CTkFrame(card.inner, fg_color="transparent")
                 row.pack(fill="x", pady=2)
-                label(row, key, size=11, muted=True, width=60).pack(side="left")
+                label(row, key, size=11, muted=True, width=70).pack(side="left")
                 bar = ctk.CTkProgressBar(row, height=10, progress_color=c["accent"])
                 bar.set(0)
                 bar.pack(side="left", fill="x", expand=True, padx=6)
-                value = label(row, "", size=11, width=48)
+                value = label(row, "", size=11, width=74)          # room for "250.3 MB/s"
                 value.pack(side="left")
                 self.bars[key] = (bar, value)
             self.every("system", 3000, self._tick_system)
@@ -239,13 +241,16 @@ class HomePage(Hub):
     def _tick_system(self) -> None:
         import psutil
 
-        values = {"CPU": psutil.cpu_percent(None), "RAM": psutil.virtual_memory().percent}
-        try:
-            import os
+        from jarvis import sysmon
 
-            values["Disk"] = psutil.disk_usage(os.environ.get("SystemDrive", "C:") + "\\").percent
-        except Exception:
-            values["Disk"] = None
+        stats = sysmon.latest(wait=0)
+        values = {"CPU": stats.get("cpu"), "RAM": stats.get("ram"), "C: full": stats.get("drive_used"),
+                  "Disk busy": stats.get("disk_busy")}
+        texts = {}
+        if values["Disk busy"] is None and stats.get("disk_rate") is not None:
+            # Windows' disk-activity counter is off on this PC: show the speed, the bar against 500 MB/s.
+            values["Disk busy"] = min(100.0, stats["disk_rate"] / (500 * 1024 * 1024) * 100)
+            texts["Disk busy"] = sysmon.rate(stats["disk_rate"])
         battery = psutil.sensors_battery() if hasattr(psutil, "sensors_battery") else None
         values["Battery"] = battery.percent if battery else None
         for key, (bar, value) in self.bars.items():
@@ -255,7 +260,7 @@ class HomePage(Hub):
                 value.configure(text="—")
             else:
                 bar.set(max(0.0, min(1.0, v / 100)))
-                value.configure(text=f"{v:.0f}%")
+                value.configure(text=texts.get(key) or f"{v:.0f}%")
 
     # --- customise ---------------------------------------------------------------
     def customize(self) -> None:
