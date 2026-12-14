@@ -1,6 +1,10 @@
 // The JARVIS account on the phone — the same flows as on Windows:
 // sign up (email → code → password → recovery code), sign in, forgot password,
 // and newest-wins sync where a key set on this phone is never replaced.
+//
+// 15.1.1: two servers (Tokyo and Ohio). The account is kept on both (the mirror
+// function), the phone is signed in on both, sync reaches both, and when one
+// server is down every call switches to the other — as jarvis/account.py does.
 
 import 'dart:async';
 
@@ -10,6 +14,12 @@ import 'supabase.dart';
 
 const _label = 'jarvis-data-key-v1';
 final _email = RegExp(r'^[^@\s]+@[^@\s]+\.[^@\s]+$');
+// What one server's session is made of; the other server's is kept in state['mirror'].
+const _sessionFields = ['user_id', 'access_token', 'refresh_token', 'expires_at', 'last_pull', 'hashes'];
+const _mirrorRetrySeconds = 3600;
+const _downSkipSeconds = 300;
+
+int _now() => DateTime.now().millisecondsSinceEpoch ~/ 1000;
 
 void checkPassword(String password) {
   if (password.length < 10) throw AccountError('Use at least 10 characters for your JARVIS password.');
@@ -19,14 +29,73 @@ void checkPassword(String password) {
 }
 
 class Account {
-  Account(this.api, this.state);
-  final Supabase api;
+  /// [apis]: one Supabase per server name, main server first.
+  Account(this.apis, this.state);
+  final Map<String, Supabase> apis;
   Map<String, dynamic> state;
 
-  static Future<Account> load() async => Account(Supabase(), await Store.readJson('account'));
+  static Future<Account> load() async =>
+      Account({for (final s in servers) s.name: Supabase(s)}, await Store.readJson('account'));
 
   bool get signedIn => (state['user_id'] ?? '').toString().isNotEmpty && (state['data_key'] ?? '').toString().isNotEmpty;
   String get email => '${state['email'] ?? ''}';
+
+  // --- which server ----------------------------------------------------------------------------
+
+  List<String> get _names => apis.keys.toList();
+  String get serverName {
+    final name = '${state['server'] ?? ''}';
+    return apis.containsKey(name) ? name : _names.first;
+  }
+
+  Supabase get api => apis[serverName]!;
+  String? get _other => _names.where((n) => n != serverName).firstOrNull;
+  bool get backupReady => '${(state['mirror'] as Map?)?['refresh_token'] ?? ''}'.isNotEmpty;
+
+  /// Make the other server's session the active one. False when there is none.
+  bool switchServer() {
+    final mirror = Map<String, dynamic>.from(state['mirror'] as Map? ?? {});
+    if ('${mirror['refresh_token'] ?? ''}'.isEmpty || !apis.containsKey(mirror['server'])) return false;
+    final current = <String, dynamic>{for (final f in _sessionFields) if (state.containsKey(f)) f: state[f]};
+    current['server'] = serverName;
+    for (final f in _sessionFields) {
+      state.remove(f);
+    }
+    for (final f in _sessionFields) {
+      if (mirror.containsKey(f)) state[f] = mirror[f];
+    }
+    state['server'] = mirror['server'];
+    state['mirror'] = current;
+    return true;
+  }
+
+  /// Run [call]; if its server is down and the account is on the other one too, switch and run it again.
+  Future<T> _failover<T>(Future<T> Function() call) async {
+    try {
+      return await call();
+    } on ServerDown {
+      final down = Map<String, dynamic>.from(state['down'] as Map? ?? {});
+      down[serverName] = _now();
+      state['down'] = down;
+      if (!switchServer()) rethrow;
+      await _save();
+      return await call();
+    }
+  }
+
+  /// Before signing in: the main server, or the next one if it's down. Remembers which answered.
+  Future<T> _firstAnswering<T>(Future<T> Function(Supabase api) call) async {
+    for (final name in _names) {
+      try {
+        final result = await call(apis[name]!);
+        state['server'] = name;
+        return result;
+      } on ServerDown {
+        continue;
+      }
+    }
+    throw ServerDown('No JARVIS account server is answering right now. Check your internet, or try again in a few minutes.');
+  }
 
   Future<void> _save() => Store.writeJson('account', state);
 
@@ -36,15 +105,53 @@ class Account {
     state['access_token'] = session['access_token'] ?? '';
     state['refresh_token'] = session['refresh_token'] ?? '';
     final seconds = (session['expires_in'] ?? 3600) as num;
-    state['expires_at'] = DateTime.now().millisecondsSinceEpoch ~/ 1000 + seconds.toInt() - 60;
+    state['expires_at'] = _now() + seconds.toInt() - 60;
     api.token = state['access_token'];
   }
+
+  /// Put the account on the other server too and sign in there. Best effort: never throws.
+  Future<bool> mirrorNow() async {
+    final other = _other;
+    final secret = '${state['auth_key'] ?? ''}';
+    state['mirror_tried'] = _now();
+    if (other == null || secret.isEmpty || !signedIn) return false;
+    try {
+      await _fresh();
+      await apis[other]!.mirror('${state['access_token']}', secret);
+      final session = await apis[other]!.signIn(email, secret);
+      final old = Map<String, dynamic>.from(state['mirror'] as Map? ?? {});
+      final same = old['server'] == other;
+      state['mirror'] = {
+        'server': other,
+        'user_id': (session['user'] as Map?)?['id'] ?? '',
+        'access_token': session['access_token'] ?? '',
+        'refresh_token': session['refresh_token'] ?? '',
+        'expires_at': _now() + ((session['expires_in'] ?? 3600) as num).toInt() - 60,
+        'last_pull': same ? old['last_pull'] ?? '' : '',
+        'hashes': same ? old['hashes'] ?? {} : {},
+      };
+      state.remove('mirror_error');
+      await _save();
+      return true;
+    } catch (e) {
+      state['mirror_error'] = '$e';
+      await _save();
+      return false;
+    }
+  }
+
+  Future<void> _ensureMirror() async {
+    if (backupReady || '${state['auth_key'] ?? ''}'.isEmpty || _other == null) return;
+    if (_now() - ((state['mirror_tried'] ?? 0) as num).toInt() >= _mirrorRetrySeconds) await mirrorNow();
+  }
+
+  // --- sign up, sign in, reset -------------------------------------------------------------------
 
   Future<void> startSignUp(String email) async {
     email = email.trim().toLowerCase();
     if (!_email.hasMatch(email)) throw AccountError("That doesn't look like an email address.");
-    await api.sendCode(email, create: true);
     state = {'email': email, 'pending': 'sign_up'};
+    await _firstAnswering((api) => api.sendCode(email, create: true));
     await _save();
   }
 
@@ -75,7 +182,9 @@ class Account {
     await api.putProfile(await _profileRow(keys.enc, dataKey, recovery));
     state['data_key'] = b64(dataKey);
     state['pending'] = '';
+    state['auth_key'] = keys.auth;
     await _save();
+    await mirrorNow();
     return recovery;
   }
 
@@ -83,11 +192,36 @@ class Account {
     email = email.trim().toLowerCase();
     final keys = await derive(email, password);
     state = {'email': email};
-    try {
-      _session(await api.signIn(email, keys.auth));
-    } on AccountError catch (e) {
-      throw AccountError(e.message.contains('400') ? 'Wrong email or password.' : e.message);
+    // Each server in turn: one that's down is skipped, and a wrong password on one is checked on the
+    // other too (an account made while the main server was down is on the backup first).
+    Map<String, dynamic>? session;
+    var wrong = false, down = false;
+    AccountError? other;
+    for (final name in _names) {
+      try {
+        session = await apis[name]!.signIn(email, keys.auth);
+        state['server'] = name;
+        break;
+      } on ServerDown {
+        down = true;
+      } on AccountError catch (e) {
+        if (e.message.contains('400')) {
+          wrong = true;
+        } else {
+          other ??= e;
+        }
+      }
     }
+    if (session == null) {
+      if (wrong && down) {
+        throw AccountError("Wrong email or password — or this account is on the JARVIS server that's down "
+            'right now. Try again in a few minutes.');
+      }
+      if (wrong) throw AccountError('Wrong email or password.');
+      if (other != null) throw other;
+      throw ServerDown('No JARVIS account server is answering right now. Check your internet, or try again in a few minutes.');
+    }
+    _session(session);
     final profile = await api.getProfile(state['user_id']);
     if (profile == null) throw AccountError('This account has no sync data yet. Finish signing up first.');
     try {
@@ -95,13 +229,15 @@ class Account {
     } catch (_) {
       throw AccountError('The password opened the account but not its data. Use your recovery code.');
     }
+    state['auth_key'] = keys.auth;
     await _save();
+    await mirrorNow();
   }
 
   Future<void> startReset(String email) async {
     email = email.trim().toLowerCase();
-    await api.sendCode(email, create: false);
     state = {'email': email, 'pending': 'reset'};
+    await _firstAnswering((api) => api.sendCode(email, create: false));
     await _save();
   }
 
@@ -122,7 +258,9 @@ class Account {
     await api.putProfile(await _profileRow(keys.enc, dataKey, fresh));
     state['data_key'] = b64(dataKey);
     state['pending'] = '';
+    state['auth_key'] = keys.auth;
     await _save();
+    await mirrorNow(); // the backup gets the new password too
     return fresh;
   }
 
@@ -132,8 +270,7 @@ class Account {
   }
 
   Future<void> _fresh() async {
-    final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
-    if ((state['expires_at'] ?? 0) > now) {
+    if (((state['expires_at'] ?? 0) as num) > _now()) {
       api.token = state['access_token'] ?? '';
       return;
     }
@@ -142,8 +279,36 @@ class Account {
     await _save();
   }
 
+  // --- sync ------------------------------------------------------------------------------------
+
   /// Pull what changed elsewhere, push what changed here. Newest wins.
+  /// On both servers, so whichever one the next device reaches has everything.
   Future<(int, int)> sync() async {
+    final result = await _failover(_syncOne);
+    await _ensureMirror();
+    final otherName = '${(state['mirror'] as Map?)?['server'] ?? ''}';
+    final downAt = ((state['down'] as Map?)?[otherName] ?? 0) as num;
+    if (backupReady && _now() - downAt.toInt() >= _downSkipSeconds) {
+      var switched = false;
+      try {
+        switched = switchServer();
+        if (switched) await _syncOne();
+      } on AccountError catch (e) {
+        state['mirror_error'] = e.message;
+        if (e is ServerDown) {
+          final down = Map<String, dynamic>.from(state['down'] as Map? ?? {});
+          down[serverName] = _now();
+          state['down'] = down;
+        }
+      } finally {
+        if (switched) switchServer(); // back to the server we were on
+        await _save();
+      }
+    }
+    return result;
+  }
+
+  Future<(int, int)> _syncOne() async {
     if (!signedIn) throw AccountError('Sign in to sync.');
     await _fresh();
     final key = unb64(state['data_key']);
@@ -192,7 +357,7 @@ class Account {
       if (at.compareTo('${state['last_pull'] ?? ''}') > 0) state['last_pull'] = at;
     }
     state['hashes'] = hashes;
-    state['last_sync_at'] = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+    state['last_sync_at'] = _now();
     await _save();
     return (pulled, rows.length);
   }

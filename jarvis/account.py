@@ -34,6 +34,7 @@ import secrets
 import time
 import urllib.error
 import urllib.request
+import functools
 from dataclasses import dataclass
 
 from cryptography.hazmat.primitives import hashes
@@ -52,6 +53,16 @@ EMAIL = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 
 class AccountError(Exception):
     """Something the user should read."""
+
+
+class ServerDown(AccountError):
+    """The account server didn't answer, or answered that it's down (maintenance, overload).
+    Not a refusal: the other JARVIS server can be tried instead (15.1.1)."""
+
+
+# Statuses that mean the server itself is down. 500 counts for sign-in and the database (a broken
+# server); a function's own 503 ({"error": "resting"} from jarvis25) is an answer, not an outage.
+_DOWN = {500, 502, 503, 504} | set(range(520, 547))
 
 
 SESSION_ENDED = "Your JARVIS account sign-in has run out. Sign in again in Settings › Account. (401)"
@@ -151,14 +162,18 @@ class Supabase:
                 text = reply.read().decode("utf-8") or "null"
         except urllib.error.HTTPError as exc:
             detail = exc.read().decode("utf-8", "replace")[:300]
+            ours = False                     # one of JARVIS's own functions answering with {"error": ...}
             try:
                 parsed = json.loads(detail)
+                ours = path.startswith("/functions/") and isinstance(parsed, dict) and "error" in parsed
                 detail = parsed.get("msg") or parsed.get("message") or parsed.get("error_description") or detail
             except (ValueError, AttributeError):
                 pass
+            if exc.code in _DOWN and not ours:
+                raise ServerDown(f"The JARVIS account server is down right now ({exc.code})") from None
             raise AccountError(f"{detail} ({exc.code})") from None
         except OSError as exc:
-            raise AccountError(f"Couldn't reach the JARVIS account server: {exc}") from None
+            raise ServerDown(f"Couldn't reach the JARVIS account server: {exc}") from None
         return json.loads(text)
 
     # sign-in
@@ -203,6 +218,11 @@ class Supabase:
     def beta25(self, body: dict, timeout: float = 170) -> dict:
         return self._call("POST", "/functions/v1/jarvis25", body, timeout=timeout) or {}
 
+    # 15.1.1: copy this account onto this server from the other one (see supabase/functions/mirror).
+    def mirror(self, token_elsewhere: str, secret: str) -> dict:
+        return self._call("POST", "/functions/v1/mirror", {"token": token_elsewhere, "password": secret},
+                          timeout=40) or {}
+
     def pull(self, since: str) -> list[dict]:
         query = "/rest/v1/vault_items?select=*&order=updated_at.asc"
         if since:
@@ -216,18 +236,62 @@ class Supabase:
                           prefer="resolution=merge-duplicates,return=representation") or []
 
 
-# The JARVIS account server. Both values are public by design (they are in
+# The JARVIS account servers. Both values are public by design (they are in
 # every copy of the app); row-level security on the server is what keeps each
 # user's rows theirs. The secret service_role key is never in JARVIS.
 DEFAULT_URL = "https://frjrcfzrqmheuhihfpmx.supabase.co"
 DEFAULT_KEY = "sb_publishable_HQ0QeXySV1VVSvneMB6kPw_fsq_2JmK"
+# 15.1.1: two servers with the same setup, Tokyo (main) and Ohio (backup). Every account is kept on
+# both (the mirror function), and the app switches to the other one when a server is down.
+SERVERS = {
+    "tokyo": (DEFAULT_URL, DEFAULT_KEY),
+    "ohio": ("https://uaxzwhxdeatpderxnhug.supabase.co", "sb_publishable_ZhQs_ijMsvxIx0-IKWXHFQ_6HW3gOk5"),
+}
+PRIMARY = "tokyo"
+LABELS = {"tokyo": "Tokyo", "ohio": "Ohio (backup)", "custom": "your own server"}
+# What one server's session is made of; the other server's is kept in state["mirror"].
+SESSION_FIELDS = ("user_id", "access_token", "refresh_token", "expires_at", "last_pull", "hashes")
+MIRROR_RETRY_SECONDS = 3600
 
 
-def server() -> Supabase:
+def _custom() -> tuple[str, str] | None:
+    """A server set in .env (SUPABASE_URL): that one only, no switching."""
     from .config import get_setting
 
-    return Supabase(get_setting("SUPABASE_URL", DEFAULT_URL).strip(),
-                    get_setting("SUPABASE_ANON_KEY", DEFAULT_KEY).strip())
+    url = get_setting("SUPABASE_URL", "").strip()
+    if not url or url.rstrip("/") == DEFAULT_URL:
+        return None
+    return url, get_setting("SUPABASE_ANON_KEY", DEFAULT_KEY).strip()
+
+
+def server(name: str = PRIMARY) -> Supabase:
+    custom = _custom()
+    if custom is not None:
+        return Supabase(*custom)
+    return Supabase(*SERVERS.get(name, SERVERS[PRIMARY]))
+
+
+def server_names() -> tuple[str, ...]:
+    """The servers to try, main first; one name when a custom server is set."""
+    return ("custom",) if _custom() is not None else tuple(SERVERS)
+
+
+def _failover(method):
+    """Run an account call; if its server is down and the account is on the other one too,
+    switch to that one and run the call once more."""
+    @functools.wraps(method)
+    def wrapper(self, *args, **kwargs):
+        try:
+            return method(self, *args, **kwargs)
+        except ServerDown:
+            self.state.setdefault("down", {})[self.server_name] = time.time()
+            if not self.switch_server():
+                raise
+            return method(self, *args, **kwargs)
+    return wrapper
+
+
+DOWN_SKIP_SECONDS = 300      # a server that just failed isn't asked again for 5 minutes by background sync
 
 
 # --- the account ------------------------------------------------------------------------------------
@@ -235,14 +299,124 @@ def server() -> Supabase:
 class Account:
     """Signed-in state on this device. Works with any object shaped like Supabase."""
 
-    def __init__(self, backend=None):
+    def __init__(self, backend=None, backends: dict | None = None):
+        # `backend`: one server, no switching (tests, a custom server). `backends`: {name: server}.
         self.backend = backend
+        self.backends = dict(backends or {})
         self.state = STATE.load()
 
-    def _api(self):
-        if self.backend is None:
-            self.backend = server()
-        return self.backend
+    # --- which server (15.1.1) -----------------------------------------------------------------
+
+    def _names(self) -> tuple[str, ...]:
+        if self.backends:
+            return tuple(self.backends)
+        if self.backend is not None:
+            return ("custom",)
+        return server_names()
+
+    @property
+    def server_name(self) -> str:
+        names = self._names()
+        name = self.state.get("server") or names[0]
+        return name if name in names else names[0]
+
+    def _api(self, name: str | None = None):
+        name = name or self.server_name
+        if self.backend is not None and not self.backends:
+            return self.backend
+        if name not in self.backends:
+            self.backends[name] = server(name)
+        return self.backends[name]
+
+    def _other(self) -> str | None:
+        others = [n for n in self._names() if n != self.server_name]
+        return others[0] if others else None
+
+    @property
+    def server_label(self) -> str:
+        return LABELS.get(self.server_name, self.server_name)
+
+    @property
+    def backup_ready(self) -> bool:
+        """Signed in on both servers, so a server going down switches instead of stopping."""
+        return bool((self.state.get("mirror") or {}).get("refresh_token"))
+
+    @property
+    def backup_text(self) -> str:
+        """One line for the account window: where the account is, and whether the backup is ready."""
+        if self._other() is None:
+            return f"Server: {self.server_label}"
+        other = LABELS.get(self._other(), self._other())
+        if self.backup_ready:
+            return f"Server: {self.server_label} · backup on {other}, ready"
+        if not self.state.get("auth_key"):
+            return (f"Server: {self.server_label} · to turn on the backup server, sign out and sign in "
+                    "once more")
+        return f"Server: {self.server_label} · backup on {other} not reached yet, trying again later"
+
+    def switch_server(self) -> bool:
+        """Make the other server's session the active one. False when there is none."""
+        mirror = self.state.get("mirror") or {}
+        if not mirror.get("refresh_token") or mirror.get("server") not in self._names():
+            return False
+        current = {f: self.state.get(f) for f in SESSION_FIELDS if f in self.state}
+        current["server"] = self.server_name
+        for field in SESSION_FIELDS:
+            self.state.pop(field, None)
+        self.state.update({f: mirror[f] for f in SESSION_FIELDS if f in mirror})
+        self.state["server"] = mirror["server"]
+        self.state["mirror"] = current
+        self.state["switched_at"] = time.time()
+        self._save()
+        return True
+
+    def _first_answering(self, call):
+        """Before signing in: run call(server) on the main server, or on the next one if it's down.
+        Remembers which server answered."""
+        last: ServerDown | None = None
+        for name in self._names():
+            try:
+                result = call(self._api(name))
+            except ServerDown as exc:
+                last = exc
+                continue
+            self.state["server"] = name
+            return result
+        raise ServerDown("No JARVIS account server is answering right now. Check your internet, "
+                         "or try again in a few minutes.") from last
+
+    def mirror_now(self) -> bool:
+        """Put this account on the other server too and sign in there. Best effort: never raises."""
+        other = self._other()
+        secret = self.state.get("auth_key", "")
+        self.state["mirror_tried"] = time.time()
+        if not other or not secret or not self.signed_in:
+            return False
+        try:
+            self.ensure_fresh()
+            self._api(other).mirror(self.state.get("access_token", ""), secret)
+            session = self._api(other).sign_in(self.email, secret)
+        except Exception as exc:     # noqa: BLE001 — the backup must never break the main sign-in
+            self.state["mirror_error"] = str(exc)[:200]
+            self._save()
+            return False
+        old = self.state.get("mirror") or {}
+        same = old.get("server") == other
+        self.state["mirror"] = {
+            "server": other, "user_id": (session.get("user") or {}).get("id", ""),
+            "access_token": session.get("access_token", ""), "refresh_token": session.get("refresh_token", ""),
+            "expires_at": time.time() + float(session.get("expires_in") or 3600) - 60,
+            "last_pull": old.get("last_pull", "") if same else "", "hashes": old.get("hashes", {}) if same else {}}
+        self.state.pop("mirror_error", None)
+        self._save()
+        return True
+
+    def ensure_mirror(self) -> None:
+        """Retry the backup now and then when it isn't set up yet (the other server was down)."""
+        if self.backup_ready or not self.state.get("auth_key") or not self._other():
+            return
+        if time.time() - float(self.state.get("mirror_tried", 0)) >= MIRROR_RETRY_SECONDS:
+            self.mirror_now()
 
     @property
     def signed_in(self) -> bool:
@@ -268,8 +442,8 @@ class Account:
         email = email.strip().lower()
         if not EMAIL.match(email):
             raise AccountError("That doesn't look like an email address.")
-        self._api().send_code(email, create=True)
         self.state = {"email": email, "pending": "sign_up"}
+        self._first_answering(lambda api: api.send_code(email, create=True))
         self._save()
 
     def confirm_code(self, code: str) -> None:
@@ -285,6 +459,7 @@ class Account:
         check_password(password)
         keys = derive(self.email, password)
         self._api().set_password(keys.auth)
+        self.state["auth_key"] = keys.auth
         data_key = os.urandom(32)
         recovery = new_recovery_code()
         salt = os.urandom(16)
@@ -295,6 +470,7 @@ class Account:
             "recovery_salt": b64(salt), "share_usage": bool(share_usage)})
         self.state.update({"data_key": b64(data_key), "pending": "", "share_usage": bool(share_usage)})
         self._save()
+        self.mirror_now()
         return recovery
 
     # sign in on another device
@@ -302,10 +478,34 @@ class Account:
         email = email.strip().lower()
         keys = derive(email, password)
         self.state = {"email": email}
-        try:
-            self._session(self._api().sign_in(email, keys.auth))
-        except AccountError as exc:
-            raise AccountError("Wrong email or password." if "400" in str(exc) else str(exc)) from None
+        # Each server in turn: one that's down is skipped, and a "wrong password" from one is checked
+        # on the other too (an account made while the main server was down lives on the backup first).
+        session, wrong, down, other_error = None, False, [], None
+        for name in self._names():
+            try:
+                session = self._api(name).sign_in(email, keys.auth)
+            except ServerDown:
+                down.append(name)
+                continue
+            except AccountError as exc:
+                if "400" in str(exc):
+                    wrong = True
+                else:
+                    other_error = other_error or exc
+                continue
+            self.state["server"] = name
+            break
+        if session is None:
+            if wrong and down:
+                raise AccountError("Wrong email or password — or this account is on the JARVIS server that's "
+                                   "down right now. Try again in a few minutes.")
+            if wrong:
+                raise AccountError("Wrong email or password.")
+            if other_error is not None:
+                raise AccountError(str(other_error))
+            raise ServerDown("No JARVIS account server is answering right now. Check your internet, "
+                             "or try again in a few minutes.")
+        self._session(session)
         profile = self._api().get_profile(self.state["user_id"])
         if not profile:
             raise AccountError("This account has no sync data yet. Finish signing up on the first device.")
@@ -316,13 +516,15 @@ class Account:
                 from None
         self.state["data_key"] = b64(data_key)
         self.state["share_usage"] = bool(profile.get("share_usage", False))
+        self.state["auth_key"] = keys.auth
         self._save()
+        self.mirror_now()
 
     # forgot password: email code → recovery code → new password
     def start_reset(self, email: str) -> None:
         email = email.strip().lower()
-        self._api().send_code(email, create=False)
         self.state = {"email": email, "pending": "reset"}
+        self._first_answering(lambda api: api.send_code(email, create=False))
         self._save()
 
     def finish_reset(self, recovery_code: str, new_password: str) -> str:
@@ -346,8 +548,9 @@ class Account:
             "wrapped_key_password": wrap(keys.enc, data_key, b"jarvis-data-key-v1"),
             "wrapped_key_recovery": wrap(_recovery_key(recovery, salt), data_key, b"jarvis-data-key-v1"),
             "recovery_salt": b64(salt), "share_usage": share})
-        self.state.update({"data_key": b64(data_key), "pending": "", "share_usage": share})
+        self.state.update({"data_key": b64(data_key), "pending": "", "share_usage": share, "auth_key": keys.auth})
         self._save()
+        self.mirror_now()            # the backup gets the new password too
         return recovery
 
     # --- usage sharing and admins (15.0) ---------------------------------------
@@ -356,6 +559,7 @@ class Account:
     def share_usage(self) -> bool:
         return bool(self.state.get("share_usage", False))
 
+    @_failover
     def set_share_usage(self, share: bool) -> None:
         """The user's choice, changeable any time; the server only counts when it's on."""
         self.ensure_fresh()
@@ -363,6 +567,7 @@ class Account:
         self.state["share_usage"] = bool(share)
         self._save()
 
+    @_failover
     def log_usage(self, minutes: int, platform: str = "windows") -> bool:
         """Add `minutes` to today's total — only if signed in and the user agreed.
         Sends minutes, continent (from the time zone), platform and version: nothing else."""
@@ -377,12 +582,17 @@ class Account:
     def is_admin(self) -> bool:
         if not self.signed_in:
             return False
-        self.ensure_fresh()
         try:
-            return self._api().is_admin()
+            return self._is_admin()
         except AccountError:
             return False
 
+    @_failover
+    def _is_admin(self) -> bool:
+        self.ensure_fresh()
+        return self._api().is_admin()
+
+    @_failover
     def admin_usage(self, days: int = 30) -> dict:
         self.ensure_fresh()
         return self._api().admin_usage(days)
@@ -402,6 +612,7 @@ class Account:
         """{'remaining', 'limit', 'resets_at', 'admin'} without using a request (and without the model)."""
         return self._beta25_call({"action": "status"}, timeout=20)
 
+    @_failover
     def _beta25_call(self, body: dict, timeout: float = 170) -> dict:
         """One call to jarvis25. A session the server no longer accepts (401) is refreshed and the call
         tried once more: that happens before the server counts anything, so it can't cost a request."""
@@ -440,7 +651,33 @@ class Account:
     # --- sync ----------------------------------------------------------------------------------
 
     def sync(self, local: "LocalData") -> dict:
-        """Pull what changed elsewhere, then push what changed here. Newest wins."""
+        """Pull what changed elsewhere, then push what changed here. Newest wins.
+        15.1.1: on both servers, so whichever one the next device reaches has everything."""
+        result = self._sync_active(local)
+        self.ensure_mirror()
+        other = (self.state.get("mirror") or {}).get("server", "")
+        recently_down = time.time() - float((self.state.get("down") or {}).get(other, 0)) < DOWN_SKIP_SECONDS
+        if self.backup_ready and not recently_down:
+            switched = False
+            try:
+                switched = self.switch_server()
+                if switched:
+                    self._sync_one(local)
+            except AccountError as exc:
+                self.state["mirror_error"] = str(exc)[:200]
+                if isinstance(exc, ServerDown):
+                    self.state.setdefault("down", {})[self.server_name] = time.time()
+            finally:
+                if switched:
+                    self.switch_server()          # back to the server we were on
+                self._save()
+        return result
+
+    @_failover
+    def _sync_active(self, local: "LocalData") -> dict:
+        return self._sync_one(local)
+
+    def _sync_one(self, local: "LocalData") -> dict:
         if not self.signed_in:
             raise AccountError("Sign in to sync.")
         self.ensure_fresh()

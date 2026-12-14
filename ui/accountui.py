@@ -239,7 +239,8 @@ class AccountWindow(ctk.CTkToplevel):
     def signed_in(self) -> None:
         last = self.acct.state.get("last_sync_at")
         when = time.strftime("%d %b %H:%M", time.localtime(last)) if last else "not yet"
-        self._clear("JARVIS account", f"Signed in as {self.acct.email}\nLast sync: {when}")
+        self._clear("JARVIS account", f"Signed in as {self.acct.email}\nLast sync: {when}\n"
+                                      f"{self.acct.backup_text}")
         sync = self._button("Sync now", lambda: self._work(self._sync, self._synced, sync))
         self._button("Sign out", self._sign_out, primary=False)
         # The usage-sharing choice, changeable any time.

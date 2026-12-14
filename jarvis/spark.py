@@ -16,7 +16,8 @@ import time
 import urllib.request
 
 SERVERS = "JARVIS Spark Lite servers"
-REGION = "ap-northeast-1"          # where JARVIS's server runs
+REGION = "ap-northeast-1"          # where JARVIS's main server runs (Tokyo)
+REGIONS = {REGION, "us-east-2"}     # 15.1.1: and the backup (Ohio)
 STATUS_URL = "https://status.supabase.com/api/v2/summary.json"
 CACHE_SECONDS = 600
 
@@ -38,7 +39,7 @@ def _plain(text: str) -> str:
 def affects_us(name: str, body: str) -> bool:
     """Platform-wide maintenance, or one for our region; not other regions'."""
     regions = set(_REGION_CODE.findall(f"{name} {body}"))
-    return not regions or REGION in regions
+    return not regions or bool(regions & REGIONS)
 
 
 def summarise(data: dict) -> dict:
@@ -88,4 +89,6 @@ def describe(info: dict) -> str:
     for item in info.get("maintenance", [])[:3]:
         prefix = "Maintenance now" if item.get("now") else "Planned maintenance"
         lines.append(f"  {prefix}: {item['when'] or item['title']}")
+    if info.get("maintenance"):
+        lines.append("  JARVIS switches to the other server by itself if one is down.")
     return "\n".join(lines)

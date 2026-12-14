@@ -1,13 +1,28 @@
-// The JARVIS account server (Supabase) over plain HTTPS — the same calls as
-// jarvis/account.py. Both values below are public by design; row-level
+// The JARVIS account servers (Supabase) over plain HTTPS — the same calls as
+// jarvis/account.py. The values below are public by design; row-level
 // security on the server keeps each user's rows theirs.
+//
+// 15.1.1: two servers with the same setup, Tokyo (main) and Ohio (backup).
+// Every account is kept on both, and the app switches when one is down.
 
 import 'dart:convert';
 
 import 'package:http/http.dart' as http;
 
-const supabaseUrl = 'https://frjrcfzrqmheuhihfpmx.supabase.co';
-const supabaseKey = 'sb_publishable_HQ0QeXySV1VVSvneMB6kPw_fsq_2JmK';
+class Server {
+  const Server(this.name, this.url, this.key);
+  final String name;
+  final String url;
+  final String key;
+}
+
+const servers = [
+  Server('tokyo', 'https://frjrcfzrqmheuhihfpmx.supabase.co', 'sb_publishable_HQ0QeXySV1VVSvneMB6kPw_fsq_2JmK'),
+  Server('ohio', 'https://uaxzwhxdeatpderxnhug.supabase.co', 'sb_publishable_ZhQs_ijMsvxIx0-IKWXHFQ_6HW3gOk5'),
+];
+// Kept for anything that still means "the main server".
+final supabaseUrl = servers.first.url;
+final supabaseKey = servers.first.key;
 
 class AccountError implements Exception {
   AccountError(this.message);
@@ -16,28 +31,43 @@ class AccountError implements Exception {
   String toString() => message;
 }
 
+/// The server didn't answer, or said it's down (maintenance, overload): try the other one.
+class ServerDown extends AccountError {
+  ServerDown(super.message);
+}
+
+bool _isDown(int status) =>
+    status == 500 || status == 502 || status == 503 || status == 504 || (status >= 520 && status <= 546);
+
 class Supabase {
+  Supabase([Server? server]) : server = server ?? servers.first;
+  final Server server;
   String token = '';
 
-  Future<dynamic> _call(String method, String path, {Object? body, String prefer = ''}) async {
-    final headers = {'apikey': supabaseKey, 'Content-Type': 'application/json'};
+  Future<dynamic> _call(String method, String path, {Object? body, String prefer = '', int seconds = 30}) async {
+    final headers = {'apikey': server.key, 'Content-Type': 'application/json'};
     if (token.isNotEmpty) headers['Authorization'] = 'Bearer $token';
     if (prefer.isNotEmpty) headers['Prefer'] = prefer;
-    final request = http.Request(method, Uri.parse(supabaseUrl + path))..headers.addAll(headers);
+    final request = http.Request(method, Uri.parse(server.url + path))..headers.addAll(headers);
     if (body != null) request.body = jsonEncode(body);
     http.StreamedResponse reply;
     try {
-      reply = await request.send().timeout(const Duration(seconds: 30));
+      reply = await request.send().timeout(Duration(seconds: seconds));
     } catch (e) {
-      throw AccountError("Couldn't reach the JARVIS account server: $e");
+      throw ServerDown("Couldn't reach the JARVIS account server: $e");
     }
     final text = await reply.stream.bytesToString();
     if (reply.statusCode >= 400) {
       var detail = text;
+      var ours = false; // one of JARVIS's own functions answering with {"error": ...}
       try {
         final parsed = jsonDecode(text);
+        ours = path.startsWith('/functions/') && parsed is Map && parsed.containsKey('error');
         detail = parsed['msg'] ?? parsed['message'] ?? parsed['error_description'] ?? text;
       } catch (_) {}
+      if (_isDown(reply.statusCode) && !ours) {
+        throw ServerDown('The JARVIS account server is down right now (${reply.statusCode})');
+      }
       throw AccountError('$detail (${reply.statusCode})');
     }
     return text.isEmpty ? null : jsonDecode(text);
@@ -77,5 +107,16 @@ class Supabase {
     final out = await _call('POST', '/rest/v1/vault_items',
         body: rows, prefer: 'resolution=merge-duplicates,return=representation') as List? ?? [];
     return [for (final r in out) Map<String, dynamic>.from(r)];
+  }
+
+  /// Copy this account onto this server from the other one (supabase/functions/mirror).
+  Future<void> mirror(String tokenElsewhere, String secret) async {
+    final saved = token;
+    token = ''; // the token is from the other server: it goes in the body, not the header
+    try {
+      await _call('POST', '/functions/v1/mirror', body: {'token': tokenElsewhere, 'password': secret}, seconds: 40);
+    } finally {
+      token = saved;
+    }
   }
 }

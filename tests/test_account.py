@@ -280,7 +280,7 @@ def test_the_account_window_walks_through_sign_up(app, device, monkeypatch):
 
     server = FakeSupabase()
     device("pc", server)
-    monkeypatch.setattr(account, "server", lambda: server)
+    monkeypatch.setattr(account, "server", lambda *a: server)
     window = AccountWindow(app, COLORS)
     app.update()
     def texts():
