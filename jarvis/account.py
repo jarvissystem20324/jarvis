@@ -54,6 +54,9 @@ class AccountError(Exception):
     """Something the user should read."""
 
 
+SESSION_ENDED = "Your JARVIS account sign-in has run out. Sign in again in Settings › Account. (401)"
+
+
 # --- keys -------------------------------------------------------------------------------------
 
 def b64(data: bytes) -> str:
@@ -133,7 +136,7 @@ class Supabase:
         self.anon = anon_key
         self.token = ""
 
-    def _call(self, method: str, path: str, body=None, prefer: str = ""):
+    def _call(self, method: str, path: str, body=None, prefer: str = "", timeout: float = 30):
         from . import net
 
         headers = {"apikey": self.anon, "Content-Type": "application/json"}
@@ -144,7 +147,7 @@ class Supabase:
         data = json.dumps(body).encode() if body is not None else None
         request = urllib.request.Request(self.url + path, data=data, headers=headers, method=method)
         try:
-            with net.urlopen(request, timeout=30) as reply:
+            with net.urlopen(request, timeout=timeout) as reply:
                 text = reply.read().decode("utf-8") or "null"
         except urllib.error.HTTPError as exc:
             detail = exc.read().decode("utf-8", "replace")[:300]
@@ -195,6 +198,10 @@ class Supabase:
 
     def admin_usage(self, days: int = 30) -> dict:
         return self._call("POST", "/rest/v1/rpc/admin_usage", {"p_days": days}) or {}
+
+    # JARVIS 2.5 Lite beta: the jarvis25 function checks the account and the limit, then asks the model.
+    def beta25(self, body: dict, timeout: float = 170) -> dict:
+        return self._call("POST", "/functions/v1/jarvis25", body, timeout=timeout) or {}
 
     def pull(self, since: str) -> list[dict]:
         query = "/rest/v1/vault_items?select=*&order=updated_at.asc"
@@ -379,6 +386,42 @@ class Account:
     def admin_usage(self, days: int = 30) -> dict:
         self.ensure_fresh()
         return self._api().admin_usage(days)
+
+    # --- JARVIS 2.5 Lite beta (December 2026) ------------------------------------------------
+
+    @property
+    def beta25_allowed(self) -> bool:
+        """Signed in (email verified by its sign-in code) and usage sharing on. The server checks again."""
+        return self.signed_in and self.share_usage
+
+    def ask_beta25(self, messages: list[dict]) -> dict:
+        """{'reply', 'remaining', 'limit', 'resets_at'}; a refusal raises AccountError with the server's words."""
+        return self._beta25_call({"messages": messages, "mode": "chat"})
+
+    def beta25_status(self) -> dict:
+        """{'remaining', 'limit', 'resets_at', 'admin'} without using a request (and without the model)."""
+        return self._beta25_call({"action": "status"}, timeout=20)
+
+    def _beta25_call(self, body: dict, timeout: float = 170) -> dict:
+        """One call to jarvis25. A session the server no longer accepts (401) is refreshed and the call
+        tried once more: that happens before the server counts anything, so it can't cost a request."""
+        if not self.signed_in:
+            raise AccountError("Sign in to your JARVIS account to use JARVIS 2.5 Lite.")
+        for attempt in (1, 2):
+            try:
+                self.ensure_fresh()
+            except AccountError as exc:
+                if re.search(r"\((400|401|403)\)$", str(exc)) or not self.state.get("refresh_token"):
+                    raise AccountError(SESSION_ENDED) from None       # the refresh token is gone or revoked
+                raise
+            try:
+                return self._api().beta25(body, timeout=timeout)
+            except AccountError as exc:
+                if attempt == 1 and str(exc).endswith("(401)"):
+                    self.state["expires_at"] = 0                       # this token is dead whatever the clock says
+                    continue
+                raise
+        raise AccountError(SESSION_ENDED)
 
     def sign_out(self) -> None:
         """Forget the account on this device. Local chats and keys stay."""

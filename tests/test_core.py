@@ -568,11 +568,9 @@ def test_openrouter_is_free_and_comes_before_paid():
     assert providers.BY_NAME["openrouter"].chat_model == "openrouter/free"
 
 
-def test_the_installer_asks_for_every_free_key():
+def test_the_installer_asks_for_every_free_key(installer_module):
     """Mid runs on Inception, yet the installer never asked for its key."""
-    pytest.importorskip("winreg", reason="the installer is Windows-only")
-    import installer
-
+    installer = installer_module
     asked = {env for env, _label, _hint in installer.PROVIDER_FIELDS}
     from jarvis import providers
 

@@ -179,6 +179,46 @@ def library() -> list[Game]:
     return sorted(unique.values(), key=lambda g: g.name.lower())
 
 
+_cache: tuple[float, list[Game]] = (0.0, [])
+
+
+def cached_library(ttl: float = 60.0) -> list[Game]:
+    """library(), read from disk at most once a minute (the chat asks on every "play …")."""
+    global _cache
+    if time.monotonic() - _cache[0] > ttl:
+        try:
+            _cache = (time.monotonic(), library())
+        except Exception:  # noqa: BLE001 — a broken manifest must never break the chat
+            _cache = (time.monotonic(), [])
+    return _cache[1]
+
+
+# Turkish case endings on a name: "factorio'yu", "minecraft'ı", "geometry dash'i".
+_TR_ENDING = re.compile(r"(?:'|’)?(?:y?[ıiuü]|n[ıiuü]|y?[ae])$")
+
+
+def match(name: str) -> Game | None:
+    """The one installed game this name clearly means, or None.
+
+    None when nothing matches or when several do ("call" with two Call of
+    Duty games), so "play despacito" or "start notepad" never starts a game.
+    """
+    name = " ".join(name.strip().strip("\"'").split())
+    if len(name) < 3:
+        return None
+    games = cached_library()
+    for candidate in (name, _TR_ENDING.sub("", name)):
+        if len(candidate) < 3:
+            continue
+        found = find(games, candidate)
+        if len(found) == 1:
+            return found[0]
+        exact = [g for g in found if g.name.lower() == candidate.lower()]
+        if len(exact) == 1:
+            return exact[0]
+    return None
+
+
 def find(games: list[Game], name: str) -> list[Game]:
     words = name.lower().split()
     exact = [g for g in games if g.name.lower() == name.lower().strip()]

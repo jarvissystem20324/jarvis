@@ -1464,6 +1464,11 @@ class Jarvis(Everyday, Extras, Toolkit, Eight):
         if wanted not in modes.BY_NAME:
             names = ", ".join(m.name for m in modes.ALL)
             return f"No such mode '{wanted}'. Choose one of: {names}"
+        if wanted == modes.LITE25.name:
+            from . import beta25
+
+            if not beta25.allowed():
+                return beta25.NOT_ALLOWED
 
         mode = self.brain.set_mode(wanted)
         note = ""

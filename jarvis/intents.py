@@ -217,6 +217,19 @@ def route(text: str) -> tuple[str, bool] | None:
     if re.fullmatch(r"(?:cancel|abort|stop)\s+(?:the\s+)?(?:shutdown|shut\s+down|restart|reboot|sleep)", low):
         return "/power cancel", False
 
+    # --- games (15.1.0): only when the name is one of the games installed on this PC ---
+    if re.fullmatch(r"(?:what|which)\s+games\s+(?:do\s+i\s+have|are\s+installed)|(?:list|show)\s+(?:me\s+)?my\s+games"
+                    r"|my\s+games|oyunlarım(?:ı\s+(?:göster|listele))?|hangi\s+oyunlar(?:ım)?\s+var", low):
+        return "/games", False
+    m = (re.fullmatch(r"(?:let'?s\s+)?(?:play|launch|start|open|run)\s+(?:up\s+)?(?:the\s+game\s+)?(.+)", t, re.I)
+         or re.fullmatch(r"(.+?)\s+(?:oyna|oynayalım|başlat|aç)", t, re.I))
+    if m and len(m.group(1)) <= 60:
+        from . import gaming
+
+        game = gaming.match(m.group(1))
+        if game is not None:
+            return f"/game {game.name}", True
+
     # --- opening apps and folders (last: the loosest) ---
     m = re.fullmatch(r"(?:open|launch|start)\s+(?:up\s+)?(.+)", t, re.I)
     if m and len(m.group(1)) <= 60:

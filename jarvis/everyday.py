@@ -170,6 +170,16 @@ class Everyday:
             return "Usage: /app <name>   e.g. /app spotify, /app downloads"
         opened, message = pc.open_app(target, sure=0.8 if routed else 0.6)
         if not opened:
+            from . import gaming     # 15.1.0: "/app factorio" starts the game when it isn't in the Start menu
+
+            game = gaming.match(target)
+            if game is not None:
+                try:
+                    gaming.launch(game)
+                except OSError as exc:
+                    return f"🎮 Couldn't start {game.name}: {exc}"
+                security.audit.record("start game", game.name[:80])
+                return f"🎮 Starting {game.name} ({game.source}). Have fun!"
             if routed:
                 return None      # not an app: let the AI have the sentence
             app, score = pc.find_app(target)

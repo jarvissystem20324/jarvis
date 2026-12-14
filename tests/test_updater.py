@@ -65,10 +65,8 @@ def test_a_blank_update_address_means_the_built_in_one(monkeypatch, value, expec
 # --- the installer's settings file -------------------------------------------
 
 @pytest.fixture
-def installer(monkeypatch):
-    pytest.importorskip("winreg", reason="the installer is Windows-only")
-    import installer
-
+def installer(monkeypatch, installer_module):
+    installer = installer_module
     # Read from the environment at import, where the conftest says "off".
     monkeypatch.setattr(installer, "UPDATE_URL", installer.DEFAULT_UPDATE_URL)
     return installer

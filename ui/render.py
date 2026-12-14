@@ -131,8 +131,44 @@ def insert(textbox, text: str, colors: dict, on_code=None) -> None:
         _inline(textbox, raw + "\n", ())
 
     if in_code:
-        # An unclosed fence means a reply that was cut off. Leave it readable.
+        # An unclosed fence means a reply that was cut off. Leave it readable,
+        # and still give it Copy and Save: the code is usually most of it.
+        code = "\n".join(lines).rstrip()
+        if on_code is not None and code:
+            try:
+                on_code(textbox, code, language, label)
+            except Exception:
+                pass
         textbox.insert("end", "\n")
+
+
+def code_blocks(text: str) -> tuple[list[str], bool]:
+    """The fenced code blocks in a reply, found exactly the way `insert` draws them.
+
+    Returns `(blocks, cut_off)`. A reply that hit the model's token limit ends
+    inside a block with no closing fence; that block is still returned, last,
+    and `cut_off` is True. The fence lines themselves (and a language tag such
+    as ```html) are never part of a block.
+    """
+    blocks: list[str] = []
+    body: list[str] = []
+    in_code = False
+    for raw in (text or "").splitlines():
+        if _FENCE.match(raw):
+            if in_code:
+                blocks.append("\n".join(body))
+                body = []
+            in_code = not in_code
+            continue
+        if in_code:
+            body.append(raw)
+    cut_off = False
+    if in_code:
+        partial = "\n".join(body).rstrip()
+        if partial:
+            blocks.append(partial)
+            cut_off = True
+    return blocks, cut_off
 
 
 def _inline(textbox, line: str, base: tuple) -> None:

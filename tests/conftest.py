@@ -109,7 +109,54 @@ def _windows_stay_out_of_sight(monkeypatch):
     monkeypatch.setattr(tkinter.Wm, "wm_attributes", wm_attributes)
     monkeypatch.setattr(tkinter.Wm, "attributes", wm_attributes)
     monkeypatch.setattr(tkinter.Misc, "focus_force", tkinter.Misc.focus_set)
+    original_destroy = tkinter.Tk.destroy
+
+    def destroy(self):
+        # A window's repeating after() jobs (auto sync, usage log, status bar)
+        # outlive it: destroy deletes their Tcl commands but not the timers, so
+        # the next test's event loop fired them and printed
+        # 'invalid command name "..._auto_sync"'. The app only destroys its
+        # root on exit, where that cannot happen; a test run opens hundreds.
+        # Raw "after cancel", not after_cancel(): that also deletes the job's
+        # command, which the widget that scheduled it deletes again on destroy.
+        try:
+            for job in self.tk.splitlist(self.tk.call("after", "info")):
+                self.tk.call("after", "cancel", job)
+        except tkinter.TclError:
+            pass
+        original_destroy(self)
+
+    monkeypatch.setattr(tkinter.Tk, "destroy", destroy)
     yield
+
+
+@pytest.fixture
+def installer_module():
+    """installer.py, imported without touching the app's look.
+
+    Importing it runs `ctk.set_appearance_mode("dark")` and
+    `ctk.set_default_color_theme("blue")` at module level, which swaps
+    customtkinter's global theme for a fresh copy. ui.app sets its round
+    buttons (theme.round_everything) on that global once, at its own import,
+    so once installer was imported mid-run every later window lost them and
+    test_buttons_are_round failed with `6 >= 999`, but only in the full suite.
+    """
+    pytest.importorskip("winreg", reason="the installer is Windows-only")
+    import customtkinter as ctk
+    from customtkinter.windows.widgets.appearance_mode.appearance_mode_tracker import AppearanceModeTracker
+
+    manager = ctk.ThemeManager
+    saved_theme, saved_name = manager.theme, manager._currently_loaded_theme
+    saved_mode, saved_by = AppearanceModeTracker.appearance_mode, AppearanceModeTracker.appearance_mode_set_by
+    try:
+        import installer
+    finally:
+        manager.theme, manager._currently_loaded_theme = saved_theme, saved_name
+        AppearanceModeTracker.appearance_mode_set_by = saved_by
+        if AppearanceModeTracker.appearance_mode != saved_mode:
+            AppearanceModeTracker.appearance_mode = saved_mode
+            AppearanceModeTracker.update_callbacks()
+    return installer
 
 
 def fake_key(prefix: str, body: str = "AbCdEf0123456789AbCdEf0123456789") -> str:

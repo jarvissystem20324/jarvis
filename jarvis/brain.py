@@ -135,7 +135,7 @@ class Brain:
             parts = [JARVIS_IDENTITY, self.persona_override]
         else:
             parts = [JARVIS_SYSTEM_PROMPT]
-        parts.append(f"## Response mode: {self.mode.label}\n{self.mode.style}")
+        parts.append(f"## Response mode: {self._chain_mode.label}\n{self._chain_mode.style}")
         if self.persona and not self.persona_override:
             parts.append(f"## Persona for this session\nStay JARVIS, but speak and act as follows:\n{self.persona}")
         if self.instructions:
@@ -168,6 +168,16 @@ class Brain:
         self.mode = modes.get(name)
         self._cooldown.clear()
         return self.mode
+
+    @property
+    def _chain_mode(self):
+        """The mode for calls over the provider chain.
+
+        JARVIS 2.5 Lite answers chat through its own server; everything else
+        (tools, add-ons, the coding agent, summaries) still uses the chain, and
+        must do so with Mid's budget and temperature, not 2.5 Lite's settings.
+        """
+        return modes.DEFAULT if self.mode.name == "lite25" else self.mode
 
     # Models trained to be agreeable open with an acknowledgement even when the
     # system prompt forbids it by name — gpt-oss-120b still said "Certainly."
@@ -230,6 +240,23 @@ class Brain:
             *self.history,
             {"role": "user", "content": sent},
         ]
+
+        # JARVIS 2.5 Lite beta: our own model through the account server, not the provider chain.
+        # It has its own system prompt there, so only the conversation goes.
+        if self.mode.name == "lite25":
+            from . import beta25
+
+            self.last_route = ""
+            self._active = None
+            reply, problem = beta25.ask(self.history, sent, code_mode=self.code_mode)
+            if reply is None:
+                return problem
+            if should_commit is not None and not should_commit():
+                return reply
+            self.history.append({"role": "user", "content": user_message})
+            self.history.append({"role": "assistant", "content": reply})
+            self._trim()
+            return reply
 
         # 13.4.2: in Mid, the smart router picks the cheapest model that can
         # do this message. Only the order changes; the chain still backs it.
@@ -469,7 +496,7 @@ class Brain:
                 self.last_problems = list(problems)
                 security.audit.record(
                     "answered", f"{provider.label} / {model}",
-                    f"{time.monotonic() - started:.1f}s, {self.mode.label}",
+                    f"{time.monotonic() - started:.1f}s, {self._chain_mode.label}",
                 )
                 if self.code_mode:
                     reply = self._strip_pleasantry(reply)
@@ -481,10 +508,10 @@ class Brain:
             problems.append(f"{provider.label}: empty response")
 
         detail = "\n".join(f"  - {p}" for p in problems)
-        if self.mode.only_providers:
-            only = ", ".join(self.mode.only_providers)
+        if self._chain_mode.only_providers:
+            only = ", ".join(self._chain_mode.only_providers)
             return None, (
-                f"{self.mode.label} only uses {only}, and it did not answer.\n"
+                f"{self._chain_mode.label} only uses {only}, and it did not answer.\n"
                 f"{detail}\n\n"
                 "Switch to Max to let the other providers answer instead."
             )
@@ -526,10 +553,10 @@ class Brain:
             # provider's chat model cannot see.
             if vision and not provider.vision and model != provider.vision_model:
                 continue
-            out.append((provider, model, extra_timeout or self.mode.fallback_timeout, True))
+            out.append((provider, model, extra_timeout or self._chain_mode.fallback_timeout, True))
             seen.add((provider.name, model))
 
-        for index, (name, model) in enumerate(modes.targets_for(self.mode)):
+        for index, (name, model) in enumerate(modes.targets_for(self._chain_mode)):
             provider = providers.BY_NAME.get(name)
             if provider is None or not providers.has_key(provider):
                 continue
@@ -542,17 +569,17 @@ class Brain:
             # The long leash belongs to the first target alone. Giving it to
             # every preferred model turned Hyperdrive's one slow attempt into
             # as many slow attempts as it has targets.
-            if index == 0 and self.mode.first_target_timeout:
-                timeout = self.mode.first_target_timeout
+            if index == 0 and self._chain_mode.first_target_timeout:
+                timeout = self._chain_mode.first_target_timeout
             else:
-                timeout = min(self.mode.timeout, self.mode.fallback_timeout)
+                timeout = min(self._chain_mode.timeout, self._chain_mode.fallback_timeout)
             out.append((provider, model, timeout, True))
             seen.add((provider.name, model))
 
         # Fallbacks get the ordinary timeout, not the mode's headline one.
-        fallback = min(self.mode.timeout, self.mode.fallback_timeout)
-        if self.mode.only_providers:
-            chain = [p for p in chain if p.name in self.mode.only_providers]
+        fallback = min(self._chain_mode.timeout, self._chain_mode.fallback_timeout)
+        if self._chain_mode.only_providers:
+            chain = [p for p in chain if p.name in self._chain_mode.only_providers]
         for provider in chain:
             model = self._model_override or providers.model_for(provider)
             if vision and not provider.vision and provider.vision_model:
@@ -585,10 +612,10 @@ class Brain:
         kwargs: dict = {
             "model": model,
             "messages": messages,
-            token_param: max(self.mode.max_tokens, self.min_tokens),
+            token_param: max(self._chain_mode.max_tokens, self.min_tokens),
         }
         if provider.name not in self._no_temperature:
-            kwargs["temperature"] = self.mode.temperature
+            kwargs["temperature"] = self._chain_mode.temperature
 
         # Streaming is decided before the request, not after: asking once and
         # then asking again to stream would send every message twice.
@@ -608,7 +635,7 @@ class Brain:
             retry = dict(kwargs)
             changed = False
             if self._mentions(exc, "max_tokens", "max_completion_tokens"):
-                budget = retry.pop(token_param, None) or max(self.mode.max_tokens, self.min_tokens)
+                budget = retry.pop(token_param, None) or max(self._chain_mode.max_tokens, self.min_tokens)
                 token_param = (
                     "max_tokens"
                     if token_param == "max_completion_tokens"
@@ -647,7 +674,7 @@ class Brain:
         roomier = dict(base)
         if on_chunk is None:
             roomier.pop("stream", None)
-        roomier[token_param] = max(self.mode.max_tokens * 3, 3072, self.min_tokens)
+        roomier[token_param] = max(self._chain_mode.max_tokens * 3, 3072, self.min_tokens)
         try:
             return self._read_reply(
                 client.chat.completions.create(**roomier), on_chunk
@@ -856,6 +883,8 @@ class Brain:
         cut = len(self.history) - KEEP_AFTER_SUMMARY
         cut += cut % 2          # stay aligned: the log must start on a user turn
         dropped, self.history = self.history[:cut], self.history[cut:]
+        if self.mode.name == "lite25":
+            return      # 2.5 Lite: the chat isn't sent to another provider just to summarise it
         self._fold_into_summary(dropped)
 
     def _fold_into_summary(self, dropped: list[dict]) -> None:

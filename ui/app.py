@@ -858,6 +858,8 @@ class JarvisApp(EightUI, TenUI, ctk.CTk):
         self._suggestion_widgets = []
 
     def _after_reply(self, question: str, reply: str) -> None:
+        if self.jarvis.brain.mode.name == modes.LITE25.name:
+            return      # 2.5 Lite: the exchange stays with our model, no follow-up or title calls elsewhere
         token = self._request_id
 
         def work():
@@ -1806,15 +1808,50 @@ class JarvisApp(EightUI, TenUI, ctk.CTk):
             mark = "✓ " if mode.name == current else "    "
             menu.add_command(label=f"{mark}{mode.label}  —  {mode.blurb}",
                              command=lambda n=mode.name: self._pick_mode(n))
+        # JARVIS 2.5 Lite beta: for JARVIS accounts with usage sharing on (the server checks again).
+        from jarvis import beta25
+
+        menu.add_separator()
+        lite = modes.LITE25
+        if beta25.allowed():
+            mark = "✓ " if lite.name == current else "    "
+            menu.add_command(label=f"{mark}✦ {lite.label}  —  {beta25.status_line()}",
+                             command=lambda: self._pick_mode(lite.name))
+        else:
+            menu.add_command(label=f"    🔒 {lite.label} (beta)  —  sign in and turn on usage sharing to unlock",
+                             command=self._explain_beta25)
         button = self.mode_pick
         try:
-            menu.tk_popup(button.winfo_rootx(), button.winfo_rooty() - 26 * len(modes.ALL) - 8)
+            menu.tk_popup(button.winfo_rootx(), button.winfo_rooty() - 26 * (len(modes.ALL) + 1) - 16)
         finally:
             menu.grab_release()
+
+    def _explain_beta25(self) -> None:
+        from jarvis import beta25
+
+        self._append_message("JARVIS", beta25.NOT_ALLOWED, is_user=False, record=False)
 
     def _pick_mode(self, name: str) -> None:
         self.jarvis.brain.set_mode(name)
         self.refresh_mode()
+        if name == modes.LITE25.name:
+            self._append_message(
+                "JARVIS",
+                "JARVIS 2.5 Lite (beta) is on: our own model. You get 2 questions every 2 hours, and a "
+                "question that fails isn't counted. The first answer can take a minute while it wakes up.",
+                is_user=False, record=False,
+            )
+
+            def fetch_status():          # "x of 2 left" before the first question (network: off the UI thread)
+                from jarvis import beta25
+
+                beta25.refresh_status()
+                try:
+                    self.after(0, self.refresh_mode)
+                except Exception:
+                    pass
+
+            threading.Thread(target=fetch_status, daemon=True).start()
         if name == "hyperdrive":
             self._append_message(
                 "JARVIS",
@@ -1826,21 +1863,34 @@ class JarvisApp(EightUI, TenUI, ctk.CTk):
 
     def refresh_mode(self) -> None:
         mode = self.jarvis.brain.mode
+        if mode.name == modes.LITE25.name:
+            from jarvis import beta25
+
+            if not beta25.allowed():        # signed out or sharing off since it was picked (or a restored chat)
+                mode = self.jarvis.brain.set_mode(modes.DEFAULT.name)
         # A monochrome theme (White: black on white) keeps the modes black too.
         colour = COLORS["accent"] if COLORS["accent"] == COLORS["text"] else mode.accent
+        icon = "✦" if mode.name == modes.LITE25.name else "⚡"
         try:
-            self.mode_pick.configure(text=f"⚡ {mode.label}  ▾", text_color=colour)
+            self.mode_pick.configure(text=f"{icon} {mode.label}  ▾", text_color=colour)
         except Exception:
             pass
         try:
-            self.mode_btn.configure(text=f"⚡  {mode.label}", text_color=colour)
-            self.mode_blurb.configure(text=mode.blurb)
-            active = [m.name for m in modes.ALL].index(mode.name)
+            self.mode_btn.configure(text=f"{icon}  {mode.label}", text_color=colour)
+            blurb = mode.blurb
+            if mode.name == modes.LITE25.name:
+                from jarvis import beta25
+
+                blurb = beta25.status_line()
+            self.mode_blurb.configure(text=blurb)
+            names = [m.name for m in modes.ALL]
+            active = names.index(mode.name) if mode.name in names else -1     # 2.5 Lite isn't on the scale
             for i, pip in enumerate(self._pip_widgets):
                 pip.configure(fg_color=colour if i <= active else (
                     COLORS["accent_dim"] if colour == COLORS["text"] else COLORS["panel"]))
         except Exception:
             pass
+        self._refresh_provider()
 
     def refresh_code_mode(self) -> None:
         """Keep the sidebar honest when /code is typed instead of clicked."""
@@ -2577,22 +2627,13 @@ class JarvisApp(EightUI, TenUI, ctk.CTk):
         text = self._last_reply
         what = "last reply"
         if args.strip().lower() in {"code", "block"}:
-            blocks = []
-            collecting = False
-            body: list[str] = []
-            for line in text.splitlines():
-                if line.lstrip().startswith("```"):
-                    if collecting:
-                        blocks.append("\n".join(body))
-                        body = []
-                    collecting = not collecting
-                    continue
-                if collecting:
-                    body.append(line)
+            # Same fence rules as the chat renderer, and a reply cut off by the
+            # token limit (no closing ```) still counts: its code is the last block.
+            blocks, cut_off = render.code_blocks(text)
             if not blocks:
                 return "There's no code block in my last reply."
             text = blocks[-1]
-            what = "last code block"
+            what = "last code block (it looks cut off)" if cut_off else "last code block"
 
         try:
             self.clipboard_clear()
@@ -2606,11 +2647,18 @@ class JarvisApp(EightUI, TenUI, ctk.CTk):
     def _provider_text(self) -> str:
         from jarvis import providers
 
+        if self.jarvis.brain.mode.name == modes.LITE25.name:
+            # 2.5 Lite answers through the JARVIS account server, not the provider chain.
+            from jarvis import beta25
+
+            return f"Brain: JARVIS 2.5 Lite (beta) · our own model\n{beta25.status_line()}"
         configured = [p.label for p in providers.chat_chain()]
         if not configured:
             return "No AI provider — add a free key (see README)"
         active = self.jarvis.brain.active_label()
-        head = f"Brain: {active}" if active != "not connected" else "Brain: ready"
+        if active.startswith("not connected"):      # "not connected · Mid" before the first answer
+            active = "ready" + active[len("not connected"):]
+        head = f"Brain: {active}"
 
         # One glance at every provider. A key that stopped working, or a
         # provider being throttled, used to be invisible until an answer
@@ -2951,6 +2999,8 @@ class JarvisApp(EightUI, TenUI, ctk.CTk):
         self.follow_page(response)
 
         self._after_reply(self._last_input, response.text)
+        if self.jarvis.brain.mode.name == modes.LITE25.name:
+            self.refresh_mode()                      # "1 of 2 left · more at 14:32"
         elapsed = time.monotonic() - getattr(self, "_request_started", time.monotonic())
         if elapsed > NOTIFY_AFTER_SECONDS and self.focus_displayof() is None:
             notify.answer_ready(self, self.jarvis.brain.mode.label, elapsed)
@@ -2984,6 +3034,7 @@ class JarvisApp(EightUI, TenUI, ctk.CTk):
 
     def _handle_voice(self, response: JarvisResponse | None) -> None:
         self._set_busy(False)
+        self.refresh_mode()                  # 2.5 Lite: "x of 2 left" after a spoken question too
         if response is None:
             self._append_message("JARVIS", "No speech detected.", is_user=False)
             return
