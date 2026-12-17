@@ -418,8 +418,22 @@ def _restart_if_in_old_files() -> bool:
     return True
 
 
+def close_splash() -> None:
+    """Take down the start-up picture the exe shows while it unpacks (15.1.2). Nothing outside the exe."""
+    try:
+        import pyi_splash  # only exists inside a PyInstaller build with a splash
+
+        if pyi_splash.is_alive():
+            pyi_splash.close()
+    except Exception:
+        pass
+
+
 def main() -> int:
+    if any(flag in sys.argv for flag in ("--selftest", "--mcp")):
+        close_splash()                      # no window comes: the picture must not stay up
     if _restart_if_in_old_files():
+        close_splash()
         return 0
     if "--selftest" in sys.argv:
         return selftest()
@@ -442,6 +456,7 @@ def main() -> int:
         return 0
     except Exception:
         traceback.print_exc()
+        close_splash()
         # A frozen windowed build has no console, so surface the error visibly.
         try:
             import tkinter.messagebox as messagebox

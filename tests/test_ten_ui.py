@@ -158,6 +158,28 @@ def test_the_sidebar_lists_every_page_in_folding_sections(app):
     assert frame.winfo_ismapped()
 
 
+def test_folding_the_sidebar_while_scrolled_never_leaves_it_blank(app):
+    # GitHub issue #2: scrolled to the bottom, then every section folded, the list stayed scrolled
+    # past its own end (blank, or ghost "LIFE" headings where Windows didn't repaint).
+    sections = list(app._nav_sections)
+    for name in sections:
+        app._set_section(name, True)
+    app.update()
+    canvas = app.nav._parent_canvas
+    canvas.yview_moveto(1.0)
+    app.update()
+    try:
+        for name in sections:
+            app._set_section(name, False)
+        app.update()
+        assert app.nav.winfo_reqheight() <= canvas.winfo_height()
+        assert canvas.yview()[0] == 0.0
+    finally:
+        for name in sections:
+            app._set_section(name, name in ("Main", "Work"))
+        app.update()
+
+
 def test_the_tools_page_has_a_tile_for_everything_and_searches(app):
     app._show_tab("tools")
     app.update()
@@ -288,3 +310,16 @@ def test_accent_colour_mixes_a_matching_dim_shade():
     assert palette["accent"] == "#ff0000" and palette["accent_dim"] != "#ff0000"
     assert theme.with_accent(theme.get("midnight"), "nonsense") == theme.get("midnight")
     assert "hud" in theme.THEMES and "ironman" in theme.THEMES
+
+
+def test_a_key_test_finishing_after_settings_closed_is_quiet(app):
+    # 10.0.2's error log: a key test answered after Settings was closed, for a label that was gone.
+    import customtkinter as ctk
+
+    from ui.settings import SettingsWindow
+
+    label = ctk.CTkLabel(app, text="testing…")
+    SettingsWindow._show_result(label, ("works", "#22c55e"))
+    assert label.cget("text") == "works"
+    label.destroy()
+    SettingsWindow._show_result(label, ("works", "#22c55e"))      # no TclError

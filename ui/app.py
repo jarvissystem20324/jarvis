@@ -1547,10 +1547,24 @@ class JarvisApp(EightUI, TenUI, ctk.CTk):
         elif not open_:
             frame.pack_forget()
         if save:
+            self.after_idle(self._settle_nav)
             from ui import prefs
 
             prefs.set("nav_open", [s for s, (_, f) in self._nav_sections.items()
                                    if (f.winfo_ismapped() if s != section else open_)])
+
+    def _settle_nav(self) -> None:
+        """15.1.2 (GitHub issue #2): folding a section while the sidebar was scrolled down left the
+        list scrolled past its own end: blank, or old copies of the headings ("LIFE LIFE LIFE") where
+        Windows didn't repaint. The scroll area follows the list again, back at the top when it fits."""
+        try:
+            canvas = self.nav._parent_canvas
+            self.nav.update_idletasks()
+            canvas.configure(scrollregion=canvas.bbox("all"))
+            if self.nav.winfo_reqheight() <= canvas.winfo_height():
+                canvas.yview_moveto(0)
+        except (AttributeError, tkinter.TclError):
+            pass
 
     def _toggle_section(self, section: str) -> None:
         _, frame = self._nav_sections[section]
@@ -3625,7 +3639,18 @@ class UpdateDialog(ctk.CTkToplevel):
 
 def main() -> None:
     app = JarvisApp()
+    app.after(0, _close_splash)          # the window is drawn: the start-up picture goes (15.1.2)
     app.mainloop()
+
+
+def _close_splash() -> None:
+    try:
+        import pyi_splash  # only inside the exe
+
+        if pyi_splash.is_alive():
+            pyi_splash.close()
+    except Exception:
+        pass
 
 
 if __name__ == "__main__":

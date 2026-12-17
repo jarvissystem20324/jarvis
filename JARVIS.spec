@@ -101,9 +101,22 @@ a = Analysis(
 )
 pyz = PYZ(a.pure)
 
+# 15.1.2 (GitHub issue #2, "it opens slow"): a one-file build unpacks itself on every start, which
+# takes seconds on a slow or full disk, and nothing showed until the window did. The bootloader shows
+# this picture at once; app.py / ui.app close it when the window is up (or straight away with no window).
+splash = Splash(
+    "assets/splash.png",
+    binaries=a.binaries,
+    datas=a.datas,
+    always_on_top=False,
+    minify_script=True,
+)
+
 exe = EXE(
     pyz,
     a.scripts,
+    splash,
+    splash.binaries,
     a.binaries,
     a.datas,
     [],
@@ -111,7 +124,8 @@ exe = EXE(
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,
-    upx=True,
+    # UPX makes every start unpack again (and antivirus look twice); it was never installed here anyway.
+    upx=False,
     upx_exclude=[],
     # Unpack beside the install, not in %TEMP%. Storage Sense, Disk Cleanup
     # and antivirus cleaners empty Temp while programs run: on a nearly full

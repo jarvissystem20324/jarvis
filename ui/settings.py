@@ -583,7 +583,7 @@ class SettingsWindow(ctk.CTkToplevel):
                 except websearch.SearchError as exc:
                     result = (str(exc)[:60], self.colors["error"])
                 try:
-                    self.after(0, lambda: label.configure(text=result[0], text_color=result[1]))
+                    self.after(0, lambda: self._show_result(label, result))
                 except Exception:
                     pass
 
@@ -627,11 +627,20 @@ class SettingsWindow(ctk.CTkToplevel):
                     os.environ[env_name] = previous
 
             try:
-                self.after(0, lambda: label.configure(text=result[0], text_color=result[1]))
+                self.after(0, lambda: self._show_result(label, result))
             except Exception:
                 pass
 
         threading.Thread(target=work, daemon=True).start()
+
+    @staticmethod
+    def _show_result(label, result: tuple[str, str]) -> None:
+        """A key test's answer, unless Settings was closed while it ran (the label is gone then)."""
+        try:
+            if label.winfo_exists():
+                label.configure(text=result[0], text_color=result[1])
+        except Exception:
+            pass
 
     @staticmethod
     def _explain(exc: Exception) -> str:
