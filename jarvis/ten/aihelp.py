@@ -223,6 +223,20 @@ class AIHelp:
                    "runs the matching command and shows which one. Commands that send, delete, install or control "
                    "a device still need their /." if state == "on" else "Only messages starting with / run commands."))
 
+    @command("report", "bugreport", "reportbug", group=G, usage="/report [what went wrong]",
+             help="writes up a bug with private details removed; you check it before it's sent", title="Report a bug",
+             icon="🐞", page="memory", fields=(field("what", "long", "What went wrong?", optional=True),))
+    def report_cmd(self, args: str, routed: bool = False):
+        from .. import report
+
+        mode = getattr(getattr(self.brain, "mode", None), "label", "")
+        window = getattr(self, "window", None)
+        if window is not None and hasattr(window, "report_bug"):
+            window.after(0, lambda: window.report_bug(args.strip()))
+            return "🐞 The report is open in its own window. Nothing is sent until you press Submit on GitHub."
+        body = report.build(args, mode)
+        return f"🐞 Read this through, then open the link to send it:\n\n{body}\n\n{report.issue_url(args, body)[0]}"
+
     @command("errors", "errorlog", group=G, usage="/errors [open|clear]",
              help="what went wrong inside JARVIS lately (the error log, for reporting a bug)", title="Error log",
              icon="🐞", page="memory",

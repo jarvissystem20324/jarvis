@@ -73,7 +73,7 @@ def tell(line: str, where: str) -> None:
     try:
         from . import alerts
 
-        alerts.post("Something went wrong", f"{line}\n({where} — the details are in /errors)", kind="error")
+        alerts.post("Something went wrong", f"{line}\n({where} — the details are in /errors; /report sends it to us)", kind="error")
     except Exception:
         pass
 

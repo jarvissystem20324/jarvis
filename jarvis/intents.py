@@ -313,6 +313,12 @@ def _route_eight(t: str, low: str) -> tuple[str, bool] | None:
         # of this image white" generated a wallpaper.
         (r"(?:set|change|make)\s+(?:my\s+|the\s+)?(?:desktop\s+(?:wallpaper|background)|wallpaper)\s+(?:to\s+|into\s+)?(?:an?\s+)?(.+)", "/wallpaper {0}", False),
         (r"(?:what\s+are\s+)?(?:my\s+)?(?:pc|computer|system)\s+(?:specs|specifications|info)|what\s+pc\s+do\s+i\s+have", "/specs", False),
+        # A game Steam doesn't know ("can my PC run Linux") falls through to the chat.
+        (r"(?:can|could|will|would|does|is)\s+(?:my|this)\s+(?:gaming\s+)?(?:pc|computer|laptop|machine)\s+(?:(?:be\s+able\s+to\s+|good\s+enough\s+to\s+)?(?:run|play|handle)|good\s+enough\s+for)\s+(?!music$|videos?$|movies?$)(.+)", "/canrun {0}", True),
+        (r"can\s+i\s+(?:run|play)\s+(.+?)\s+on\s+(?:my|this)\s+(?:gaming\s+)?(?:pc|computer|laptop|machine)", "/canrun {0}", True),
+        (r"(?:(?:benim|bu)\s+)?(?:bilgisayar(?:ım|im)?|pc'?(?:m|im)?|laptop(?:um)?)\s+(.+?)(?:['’]\w{1,3})?\s+(?:kaldırır|çalıştırır|açar|oynatır)\s*m[ıi]", "/canrun {0}", True),
+        (r"(?:what|which\s+part)\s+should\s+i\s+upgrade\s+(?:in|on)\s+my\s+(?:pc|computer)|what'?s\s+the\s+best\s+upgrade\s+for\s+my\s+(?:pc|computer)", "/canrun", False),
+        (r"(?:i\s+(?:want|need)\s+to\s+)?report\s+a\s+(?:bug|problem)|hata\s+bildir(?:mek\s+istiyorum)?", "/report", False),
         (r"(?:is\s+(?:this|my)\s+wi-?fi\s+safe|wi-?fi\s+(?:safety|security)\s+check)", "/wifisafe", False),
         (r"(?:what\s+wi-?fi\s+am\s+i\s+on|wi-?fi\s+(?:info|status|signal))", "/wifi", False),
         (r"(?:clean\s+up|free\s+up\s+space\s+on)\s+(?:my\s+)?(?:pc|computer|disk|temp\s+files)|free\s+up\s+(?:disk\s+)?space", "/cleanup", False),

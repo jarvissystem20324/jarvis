@@ -36,6 +36,22 @@ STRINGS: dict[str, dict[str, str]] = {
         "THINKING MODE": "DÜŞÜNME MODU",
         "Settings": "Ayarlar",
         "Check for Updates": "Güncelleme Denetle",
+        "Report a bug": "Hata bildir",
+        "Open on GitHub": "GitHub'da aç",
+        "What did you do, and what went wrong?": "Ne yaptın ve ne ters gitti?",
+        "This is the whole report. Keys, emails, phone numbers and your name are taken out, but read it "
+        "through and delete anything private: reports on GitHub are public.":
+            "Raporun tamamı bu. Anahtarlar, e-postalar, telefon numaraları ve adın çıkarıldı, ama yine de oku ve özel "
+            "bir şey varsa sil: GitHub'daki raporlar herkese açıktır.",
+        "Nothing is sent until you press Submit on GitHub. You need a free GitHub account.":
+            "GitHub'da gönder düğmesine basana kadar hiçbir şey gönderilmez. Ücretsiz bir GitHub hesabı gerekir.",
+        "Copy": "Kopyala",
+        "Copied.": "Kopyalandı.",
+        "Write a line about what went wrong first.": "Önce neyin ters gittiğini bir cümleyle yaz.",
+        "GitHub is open in your browser. The report was too long to fill in, so paste it there with Ctrl+V, then "
+        "press Submit.": "GitHub tarayıcında açıldı. Rapor çok uzundu; oraya Ctrl+V ile yapıştır, sonra gönder.",
+        "GitHub is open in your browser with the report filled in. Check it, then press Submit there.":
+            "GitHub, rapor doldurulmuş olarak tarayıcında açıldı. Kontrol et, sonra oradan gönder.",
         "Ready": "Hazır",
         "Thinking...": "Düşünüyor...",
         "Listening...": "Dinliyor...",

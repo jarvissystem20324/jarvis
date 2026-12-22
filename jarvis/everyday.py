@@ -17,7 +17,7 @@ from . import (
     data as data_mod, imagetools, intents, neural, notes, pc, redact, reminders,
     security, shield, weather, websearch, writer,
 )
-from . import registry
+from . import hardware, registry
 from .config import get_setting
 
 LANGUAGES = {
@@ -582,6 +582,8 @@ class Everyday:
             return False
         if self.brain.code_mode or not self.autoweb_enabled():
             return False
+        if hardware.needs_web(text):
+            return True
         if not _FRESH.search(text):
             return False
         # A question, not a statement that happens to say "today".

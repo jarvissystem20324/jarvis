@@ -484,6 +484,31 @@ class Play:
             "game's minimum.")
         return f"⚙ {specs}\n\n{answer.strip()}"
 
+    @command("canrun", "canirun", group=G, usage="/canrun <game> · /canrun (just my PC)",
+             help="compares your graphics card, processor and RAM with what a game needs, and names the best upgrade",
+             title="Can my PC run it?", icon="🖥", page="gaming",
+             fields=(field("game", "text", "Game (blank: just my PC)", optional=True, hint="Cyberpunk 2077"),))
+    def canrun_cmd(self, args: str, routed: bool = False):
+        from .. import canrun, security
+
+        name = args.strip()
+        if not name:
+            return canrun.overview(canrun.read_pc())
+        if security.privacy.on:
+            return None if routed else "🎮 Privacy mode is on, so I won't look the game up on Steam. /canrun alone checks your PC."
+        try:
+            game, near = canrun.find_game(name, sure=routed)
+        except kit.KitError as exc:
+            return None if routed else f"🎮 {exc}"
+        security.audit.record("game requirements", name[:60])
+        if game is None:
+            if routed:
+                return None          # "can my computer run Linux": not a game, so the AI answers
+            maybe = f" Did you mean {', '.join(near)}?" if near else ""
+            return (f"🎮 I couldn't find PC requirements for “{name}” on Steam.{maybe} It may be on consoles only, or "
+                    "sold somewhere else.")
+        return canrun.report(canrun.read_pc(), game)
+
     @command("gpudriver", "driver", group=G, usage="/gpudriver", help="how old your graphics driver is, and where "
                                                                         "to update it", title="GPU driver check",
              icon="🧩", page="gaming")

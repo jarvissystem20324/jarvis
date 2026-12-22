@@ -6,6 +6,8 @@ import 'dart:convert';
 
 import 'package:http/http.dart' as http;
 
+import 'hardware.dart';
+
 class Provider {
   const Provider(this.name, this.keyName, this.baseUrl, this.model);
   final String name, keyName, baseUrl, model;
@@ -40,6 +42,15 @@ const modes = [
 const systemPrompt = 'You are JARVIS, a helpful AI assistant in the JARVIS app on Android. Be direct, warm and '
     'brief; give the answer first. Reply in the language the user writes in (English or Turkish).';
 
+/// The system message for this chat: the prompt, plus checked facts when the
+/// newest question is about PC parts, which the models get wrong on their own.
+String systemFor(List<Map<String, String>> messages) {
+  final mine = [for (final m in messages) if (m['role'] == 'user') m['content'] ?? ''];
+  if (mine.isEmpty) return systemPrompt;
+  final facts = hardwareFacts(mine.last, mine.sublist(0, mine.length - 1));
+  return facts.isEmpty ? systemPrompt : '$systemPrompt\n\n$facts';
+}
+
 class Reply {
   Reply(this.text, this.by);
   final String text, by;
@@ -51,6 +62,7 @@ Future<Reply> ask(List<Map<String, String>> messages, Mode mode, Map<String, Str
     for (final e in providers.entries) (e.key, e.value.model),
   ];
   final seen = <String>{};
+  final system = systemFor(messages);
   final problems = <String>[];
   for (final (name, model) in tries) {
     final provider = providers[name];
@@ -62,7 +74,7 @@ Future<Reply> ask(List<Map<String, String>> messages, Mode mode, Map<String, Str
           .post(Uri.parse('${provider.baseUrl}/chat/completions'),
               headers: {'Authorization': 'Bearer $key', 'Content-Type': 'application/json'},
               body: jsonEncode({'model': model, 'messages': [
-                {'role': 'system', 'content': systemPrompt}, ...messages], 'temperature': 0.7}))
+                {'role': 'system', 'content': system}, ...messages], 'temperature': 0.7}))
           .timeout(const Duration(seconds: 90));
       if (reply.statusCode >= 400) {
         problems.add('${provider.name}: ${reply.statusCode}');

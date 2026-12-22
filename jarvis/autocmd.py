@@ -37,7 +37,7 @@ DENY_GROUPS = {"Automation", "Phone"}
 DENY = {
     "shred", "decrypt", "encrypt", "firewall", "stripmeta", "avschedule", "avupdate", "defender", "cleanup",
     "rename", "autosort", "declutter", "winget", "startup", "pip", "vscode", "runcode", "buildexe", "branch",
-    "github", "docker", "mcp", "whatsapp", "print", "mailmerge", "pdfsign", "errors", "persona", "handsfree",
+    "github", "docker", "mcp", "whatsapp", "print", "mailmerge", "pdfsign", "errors", "report", "persona", "handsfree",
     "inbox", "gcal", "dnd", "wallpaper", "darkmode", "awake", "unzip", "zip", "fileconvert", "pdfcompress",
     "pdfrotate", "pdfpages", "pdfnumber", "pdfwatermark", "exceledit", "imgs", "focusapps",
 }

@@ -21,7 +21,7 @@ from openai import (
     RateLimitError,
 )
 
-from . import modes, providers, redact, safety, security
+from . import hardware, modes, providers, redact, safety, security
 from .personality import JARVIS_IDENTITY, JARVIS_SYSTEM_PROMPT
 from .providers import Provider
 
@@ -235,8 +235,13 @@ class Brain:
         Cancelled from it stops the stream.
         """
         sent = f"{extra_context}\n\n{user_message}" if extra_context else user_message
+        # A question about PC parts gets checked facts: the models' own are out
+        # of date. Here rather than in the caller, so /retry and templates have them.
+        facts = hardware.facts_for(
+            user_message, [m.get("content") for m in self.history if m.get("role") == "user"])
+        system = self.system_prompt()
         messages = [
-            {"role": "system", "content": self.system_prompt()},
+            {"role": "system", "content": f"{system}\n\n{facts}" if facts else system},
             *self.history,
             {"role": "user", "content": sent},
         ]

@@ -329,6 +329,17 @@ class JarvisApp(EightUI, TenUI, ctk.CTk):
         )
         self.update_btn.pack(fill="x", padx=16, pady=1)
 
+        self.report_btn = ctk.CTkButton(
+            bottom,
+            text="🐞  Report a bug",
+            anchor="w",
+            height=30,
+            fg_color="transparent",
+            hover_color=COLORS["accent_dim"],
+            command=self.report_bug,
+        )
+        self.report_btn.pack(fill="x", padx=16, pady=1)
+
         # Which backend is answering — matters now that JARVIS can fall back
         # between providers without saying so.
         self.provider_label = ctk.CTkLabel(
@@ -2129,6 +2140,17 @@ class JarvisApp(EightUI, TenUI, ctk.CTk):
             is_user=False,
         )
 
+    def report_bug(self, what: str = "") -> None:
+        """Write up a problem for GitHub; the person checks it and sends it there."""
+        existing = getattr(self, "_report_window", None)
+        if existing is not None and existing.winfo_exists():
+            existing.lift()
+            existing.focus_force()
+            return
+        from ui.reportui import ReportWindow
+
+        self._report_window = ReportWindow(self, COLORS, self.jarvis.brain.mode.label, what)
+
     def _open_settings(self) -> None:
         """Manage provider keys without leaving the app."""
         existing = getattr(self, "_settings_window", None)
@@ -2230,6 +2252,7 @@ class JarvisApp(EightUI, TenUI, ctk.CTk):
                       if p.key in self.nav_buttons) + (
             (self.settings_btn, "⚙  ", "Settings"),
             (self.update_btn, "⟳  ", "Check for Updates"),
+            (self.report_btn, "🐞  ", "Report a bug"),
             (self.send_btn, "", "Send"),
             (self.stop_btn, "", "Stop"),
         )

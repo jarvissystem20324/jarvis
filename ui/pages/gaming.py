@@ -67,7 +67,7 @@ class GamingPage(Hub):
         self.aim.pack(fill="x")
 
         self.section("Ask JARVIS")
-        self.tools("guide", "gamesettings", "gpudriver", "teams")
+        self.tools("canrun", "guide", "gamesettings", "gpudriver", "teams")
 
     def on_show(self) -> None:
         if not self.shelf.winfo_children():
@@ -161,6 +161,7 @@ class GamingPage(Hub):
         menu.add_command(label="Play", command=lambda: self.play(game))
         if game.folder and Path(game.folder).exists():
             menu.add_command(label="Open the game's folder", command=lambda: open_path(game.folder))
+        menu.add_command(label="Can my PC run it?", command=lambda: self.app.run_in_chat(f"/canrun {game.name}"))
         menu.add_command(label="Best settings for this PC…",
                          command=lambda: self.app.run_in_chat(f"/gamesettings {game.name}"))
         menu.tk_popup(event.x_root, event.y_root)
