@@ -55,6 +55,15 @@ class AccountError(Exception):
     """Something the user should read."""
 
 
+class ServerRefused(AccountError):
+    """One of JARVIS's own functions said no: `error` is its code ("limit", "out_of_gpu", …)."""
+
+    def __init__(self, text: str, body: dict):
+        super().__init__(text)
+        self.body = body
+        self.error = str(body.get("error") or "")
+
+
 class ServerDown(AccountError):
     """The account server didn't answer, or answered that it's down (maintenance, overload).
     Not a refusal: the other JARVIS server can be tried instead (15.1.1)."""
@@ -161,7 +170,7 @@ class Supabase:
             with net.urlopen(request, timeout=timeout) as reply:
                 text = reply.read().decode("utf-8") or "null"
         except urllib.error.HTTPError as exc:
-            detail = exc.read().decode("utf-8", "replace")[:300]
+            detail = exc.read().decode("utf-8", "replace")[:1000]
             ours = False                     # one of JARVIS's own functions answering with {"error": ...}
             try:
                 parsed = json.loads(detail)
@@ -171,6 +180,9 @@ class Supabase:
                 pass
             if exc.code in _DOWN and not ours:
                 raise ServerDown(f"The JARVIS account server is down right now ({exc.code})") from None
+            detail = str(detail)[:300]
+            if ours:
+                raise ServerRefused(f"{detail} ({exc.code})", parsed) from None
             raise AccountError(f"{detail} ({exc.code})") from None
         except OSError as exc:
             raise ServerDown(f"Couldn't reach the JARVIS account server: {exc}") from None
@@ -217,6 +229,20 @@ class Supabase:
     # JARVIS 2.5 Lite beta: the jarvis25 function checks the account and the limit, then asks the model.
     def beta25(self, body: dict, timeout: float = 170) -> dict:
         return self._call("POST", "/functions/v1/jarvis25", body, timeout=timeout) or {}
+
+    # The JARVIS engine for the coding agent: a Cloudflare model (Free) or 2.5 Coder (Pro). The server picks.
+    def coder(self, body: dict, timeout: float = 170) -> dict:
+        return self._call("POST", "/functions/v1/coder", body, timeout=timeout) or {}
+
+    # Pro is only ever a gift from an admin; the server refuses everyone else.
+    def gift_pro(self, email: str, days: int | None) -> str | None:
+        return self._call("POST", "/rest/v1/rpc/gift_pro", {"p_email": email, "p_days": days})
+
+    def end_pro(self, email: str) -> bool:
+        return bool(self._call("POST", "/rest/v1/rpc/end_pro", {"p_email": email}))
+
+    def pro_list(self) -> list[dict]:
+        return self._call("POST", "/rest/v1/rpc/pro_list", {}) or []
 
     # 15.1.1: copy this account onto this server from the other one (see supabase/functions/mirror).
     def mirror(self, token_elsewhere: str, secret: str) -> dict:
@@ -597,7 +623,22 @@ class Account:
         self.ensure_fresh()
         return self._api().admin_usage(days)
 
-    # --- JARVIS 2.5 Lite beta (December 2026) ------------------------------------------------
+    # Pro gifts (admins). No switching to the other server here: a gift belongs on the server that is
+    # shown, so if it's down the admin sees that instead.
+    def gift_pro(self, email: str, days: int | None) -> str | None:
+        """Give `email` Pro for `days` (None: no end date). Returns when it ends, or None."""
+        self.ensure_fresh()
+        return self._api().gift_pro(email.strip(), days)
+
+    def end_pro(self, email: str) -> bool:
+        self.ensure_fresh()
+        return self._api().end_pro(email.strip())
+
+    def pro_list(self) -> list[dict]:
+        self.ensure_fresh()
+        return self._api().pro_list()
+
+    # --- JARVIS's own models (December 2026) -------------------------------------------------
 
     @property
     def beta25_allowed(self) -> bool:
@@ -612,12 +653,25 @@ class Account:
         """{'remaining', 'limit', 'resets_at', 'admin'} without using a request (and without the model)."""
         return self._beta25_call({"action": "status"}, timeout=20)
 
+    # The coding agent has the normal models behind it, so a slow answer here must not make the whole
+    # account switch servers: these two calls don't fail over.
+    def ask_coder(self, prompt: str, kind: str = "file") -> dict:
+        """{'reply', 'model', 'tokens', 'remaining', 'limit', …}; a refusal raises ServerRefused."""
+        return self._model_call("coder", {"prompt": prompt, "kind": kind}, 170)
+
+    def coder_status(self) -> dict:
+        """{'tier', 'model', 'ready', 'limit', 'remaining', 'chat_limit', 'pro_until', 'boost_until', …}"""
+        return self._model_call("coder", {"action": "status"}, 20)
+
     @_failover
     def _beta25_call(self, body: dict, timeout: float = 170) -> dict:
-        """One call to jarvis25. A session the server no longer accepts (401) is refreshed and the call
+        return self._model_call("beta25", body, timeout)
+
+    def _model_call(self, which: str, body: dict, timeout: float) -> dict:
+        """One call to jarvis25 or coder. A session the server no longer accepts (401) is refreshed and the call
         tried once more: that happens before the server counts anything, so it can't cost a request."""
         if not self.signed_in:
-            raise AccountError("Sign in to your JARVIS account to use JARVIS 2.5 Lite.")
+            raise AccountError("Sign in to your JARVIS account to use JARVIS's own models.")
         for attempt in (1, 2):
             try:
                 self.ensure_fresh()
@@ -626,7 +680,7 @@ class Account:
                     raise AccountError(SESSION_ENDED) from None       # the refresh token is gone or revoked
                 raise
             try:
-                return self._api().beta25(body, timeout=timeout)
+                return getattr(self._api(), which)(body, timeout=timeout)
             except AccountError as exc:
                 if attempt == 1 and str(exc).endswith("(401)"):
                     self.state["expires_at"] = 0                       # this token is dead whatever the clock says

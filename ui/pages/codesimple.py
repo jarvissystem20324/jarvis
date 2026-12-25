@@ -118,6 +118,13 @@ class SimpleCodePage(Page):
         self.team_btn.pack(side="left", padx=(12, 0))
         _tip(self.team_btn, "A lead agent writes, teammates check its work", c)
         self._show_team()
+        # Our own coding model for this agent, or the normal ones.
+        self.engine_btn = ctk.CTkButton(chips, text="", height=28, width=0, font=ctk.CTkFont(size=12),
+                                        fg_color="transparent", hover_color=c["accent_dim"], text_color=c["text"],
+                                        command=self.toggle_engine)
+        self.engine_btn.pack(side="left", padx=(12, 0))
+        _tip(self.engine_btn, "Free coding through your JARVIS account; the normal models help when it can't", c)
+        self._show_engine()
         label(chips, "Full editor: Settings → Advanced mode", size=11, muted=True).pack(side="right", padx=6)
         self._show_folder()
 
@@ -468,7 +475,43 @@ class SimpleCodePage(Page):
         if self.folder and not getattr(self, "_opened", False) and Path(self.folder).is_dir():
             self._opened = True
             self.run(lambda: self.app.jarvis.process(f"/project {self.folder}"))
+        self._show_engine()                # signing in or Settings may have changed it
         self.after(50, self.entry.focus_set)
+
+    def _show_engine(self) -> None:
+        from jarvis import coder25
+
+        on = coder25.wanted()
+        self.engine_btn.configure(text="✦  JARVIS engine: On" if on else "✦  JARVIS engine: Off",
+                                  fg_color=self.colors["accent_dim"] if on else "transparent")
+
+    def toggle_engine(self) -> None:
+        """The JARVIS engine on or off for the agent. Accounts only: the server decides which model."""
+        from jarvis import account, coder25
+        from ui.settings import write_env
+
+        if not account.Account().beta25_allowed:
+            self._write("The JARVIS engine is free coding with a JARVIS account. Sign in and turn on "
+                        "usage sharing in Settings › JARVIS account, then press this again.\n\n", "muted")
+            return
+        word = "off" if coder25.wanted() else "on"
+        try:
+            write_env({coder25.SETTING: word})
+        except OSError as exc:
+            self._write(f"Couldn't save that: {exc}\n\n", "muted")
+            return
+        os.environ[coder25.SETTING] = word
+        coder25.retry()
+        self._show_engine()
+        if word == "off":
+            self._write("JARVIS engine off: the normal models do the coding.\n\n", "muted")
+            return
+
+        def ask() -> str:
+            status = coder25.refresh()
+            return coder25.plan_text(status).split("\n")[-1] if status else "I couldn't ask the server just now"
+
+        self.run(ask, lambda text: self._write(f"JARVIS engine on. {text}.\n\n", "muted"))
 
     def _show_team(self) -> None:
         from jarvis import teams

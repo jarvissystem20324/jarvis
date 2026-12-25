@@ -33,7 +33,7 @@ import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import security
+from . import coder25, security
 
 # A runaway loop is the failure mode that matters, so it is bounded twice:
 # by the plan the user approved and by this.
@@ -295,7 +295,8 @@ class Agent:
         self.task = goal
         answer = self._ask(
             f"{PLANNER_PROMPT}\n\nProject: {self.root}\n"
-            f"Layout:\n{layout}\n\n{self.memory_text()}Task: {goal}"
+            f"Layout:\n{layout}\n\n{self.memory_text()}Task: {goal}",
+            kind="plan", check=parse_plan,
         )
         plan = parse_plan(answer)
         plan.model = self.models_used[-1] if self.models_used else ""
@@ -394,12 +395,15 @@ class Agent:
         self.remember(question, reply.strip()[:600])
         return reply
 
-    def _ask(self, prompt: str) -> str:
+    def _ask(self, prompt: str, kind: str = "file", check=None) -> str:
         """One model call, on the agent's own model when it answers.
 
         JARVIS_AGENT_MODEL names it (Claude Opus 4.6 through LLMsRelay by
         default). If that model refuses or stays silent, the brain skips it
         for the session and the current mode's models answer instead.
+
+        `check` raises AgentError for an answer that can't be used: when our own model gives one, the
+        normal models get the step instead of the whole job stopping.
         """
         from . import modes
 
@@ -407,6 +411,19 @@ class Agent:
         targets = modes.agent_targets()
         # 14.3: with agent teams on, the mode's team lead does the work.
         team = self._team()
+        # Our own coding model first, for JARVIS accounts. The normal models below are its backup.
+        if (team is None or coder25.chosen()) and coder25.wanted():
+            answer, model, why = coder25.ask(prompt, kind)
+            if answer is not None:
+                try:
+                    if check is not None:
+                        check(answer)
+                    self.models_used.append(model)
+                    return answer
+                except AgentError:
+                    why = "its answer couldn't be used"
+            if not self.fallback_note:
+                self.fallback_note = f"{model} handed over to the normal models: {why}"
         if team is not None:
             targets = tuple(dict.fromkeys(team.lead + targets))
         try:
@@ -681,6 +698,9 @@ class Agent:
             )
         path = self._resolve(step.target)
 
+        def usable(reply: str) -> None:
+            self._refuse_blanking(path, step, self._extract(reply, step))
+
         others = [w for w in self.plan.writes if w != step.target]
         answer = self._ask(
             f"{WORKER_PROMPT}\n\nWhat the user asked: {getattr(self, 'task', '') or self.plan.goal}\n"
@@ -689,7 +709,8 @@ class Agent:
             f"File to produce: {step.target}\n"
             + (f"Other files in this plan (make them fit together): {', '.join(others)}\n" if others else "")
             + "\n" + self.memory_text()
-            + "\n\n".join(context[-4:])
+            + "\n\n".join(context[-4:]),
+            check=usable,
         )
         body = self._extract(answer, step)
         self._refuse_blanking(path, step, body)

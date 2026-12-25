@@ -14,6 +14,11 @@ import urllib.request
 
 import customtkinter as ctk
 
+from ui.accountui import pro_badge
+
+# How long a Pro gift lasts: what the menu shows → days (None: no end date).
+GIFTS = {"1 month": 30, "3 months": 90, "1 year": 365, "No end date": None}
+
 RELEASES = "https://api.github.com/repos/jarvissystem20324/jarvis/releases?per_page=40"
 
 
@@ -74,7 +79,12 @@ class AdminWindow(ctk.CTkToplevel):
         def run():
             from jarvis import spark
 
-            result = {"usage": None, "downloads": None, "servers": spark.describe(spark.status()), "error": ""}
+            result = {"usage": None, "downloads": None, "servers": spark.describe(spark.status()), "error": "",
+                      "pro": None, "pro_error": ""}
+            try:
+                result["pro"] = self.acct.pro_list()
+            except Exception as exc:
+                result["pro_error"] = str(exc)
             try:
                 result["usage"] = self.acct.admin_usage(self.days)
             except Exception as exc:
@@ -108,7 +118,95 @@ class AdminWindow(ctk.CTkToplevel):
             bar.pack(side="left", fill="x", expand=True, padx=8)
             ctk.CTkLabel(line, text=text, width=120, anchor="e", text_color=self.colors["muted"]).pack(side="left")
 
+    # --- Pro gifts ---------------------------------------------------------------------------
+    def _pro_section(self, gifts: list[dict] | None, error: str) -> None:
+        """Gift Pro to an account's email, see who has it, and take it back. Pro is never sold."""
+        from jarvis import coder25
+
+        self._text("Pro (gifts)", size=14, bold=True, pad=(10, 4))
+        row = ctk.CTkFrame(self.body, fg_color="transparent")
+        row.pack(fill="x", padx=10, pady=2)
+        self.pro_email = ctk.CTkEntry(row, height=32, placeholder_text="Email of a JARVIS account")
+        self.pro_email.pack(side="left", fill="x", expand=True)
+        self.pro_length = ctk.CTkOptionMenu(row, values=list(GIFTS), width=120, height=32)
+        self.pro_length.set("1 month")
+        self.pro_length.pack(side="left", padx=8)
+        self.pro_button = ctk.CTkButton(row, text="Gift Pro", width=90, height=32, command=self._gift)
+        self.pro_button.pack(side="left")
+        self.pro_note = ctk.CTkLabel(self.body, text="", anchor="w", justify="left", wraplength=680,
+                                     font=ctk.CTkFont(size=12), text_color=self.colors["muted"])
+        self.pro_note.pack(fill="x", padx=10, pady=(2, 4))
+        if gifts is None:
+            self.pro_note.configure(text=f"Couldn't load the Pro list: {error or 'no answer'}")
+            return
+        if not gifts:
+            self.pro_note.configure(text="Nobody has Pro yet.")
+        for gift in gifts:
+            until = coder25.day(gift.get("expires_at"))
+            state = f"until {until}" if until else "no end date"
+            if not gift.get("active", True):
+                state = f"ended {until}"
+            line = ctk.CTkFrame(self.body, fg_color="transparent")
+            line.pack(fill="x", padx=10, pady=2)
+            if gift.get("active", True):
+                pro_badge(line).pack(side="left", padx=(0, 8))
+            ctk.CTkLabel(line, text=f"{gift.get('email', '')}   ·   {state}", anchor="w",
+                         text_color=self.colors["text"]).pack(side="left", fill="x", expand=True)
+            if not gift.get("active", True):
+                continue
+            ctk.CTkButton(line, text="Take back", width=90, height=26, fg_color="transparent", border_width=1,
+                          border_color=self.colors["muted"], text_color=self.colors["text"],
+                          command=lambda e=gift.get("email", ""): self._end(e)).pack(side="right")
+
+    def _gift(self) -> None:
+        email, length = self.pro_email.get().strip(), self.pro_length.get()
+        if "@" not in email:
+            self.pro_note.configure(text="Type the email of the account to gift Pro to.")
+            return
+        self._pro_work(lambda: self.acct.gift_pro(email, GIFTS[length]),
+                       lambda _r: f"{email} has Pro now ({length.lower()}).")
+
+    def _end(self, email: str) -> None:
+        from tkinter import messagebox
+
+        if messagebox.askyesno("Take back Pro", f"Take Pro back from {email}?\nThey go back to Free straight away.",
+                               parent=self):
+            self._pro_work(lambda: self.acct.end_pro(email),
+                           lambda ended: f"{email} is on Free again." if ended else f"{email} didn't have Pro.")
+
+    def _pro_work(self, job, said) -> None:
+        """Run one change off the UI thread, then show the new list with what happened."""
+        import re
+
+        self.pro_button.configure(state="disabled")
+        self.pro_note.configure(text="One moment…")
+
+        def run():
+            gifts, error = None, ""
+            try:
+                note = said(job())
+            except Exception as exc:
+                note = re.sub(r" \(\d{3}\)$", "", str(exc))
+            try:
+                gifts = self.acct.pro_list()
+            except Exception as exc:
+                error = str(exc)
+
+            def show():
+                if not self.winfo_exists():
+                    return
+                self.last["pro"], self.last["pro_error"] = gifts, error
+                self.show(self.last)
+                self.pro_note.configure(text=note)
+            try:
+                self.after(0, show)
+            except Exception:
+                pass
+
+        threading.Thread(target=run, daemon=True).start()
+
     def show(self, result: dict) -> None:
+        self.last = result
         if not self.winfo_exists():
             return
         for child in self.body.winfo_children():
@@ -129,6 +227,8 @@ class AdminWindow(ctk.CTkToplevel):
                          text_color=self.colors["accent"]).pack(pady=(10, 0))
             ctk.CTkLabel(card, text=label, font=ctk.CTkFont(size=11), text_color=self.colors["muted"]).pack(pady=(0, 10))
 
+        self._pro_section(result.get("pro"), result.get("pro_error", ""))
+
         self._text("Where JARVIS is used (by continent)", size=14, bold=True, pad=(10, 4))
         continents = usage.get("by_continent") or []
         if continents:
@@ -144,9 +244,15 @@ class AdminWindow(ctk.CTkToplevel):
 
         users = usage.get("users") or []
         self._text(f"Users who share usage ({len(users)})", size=14, bold=True, pad=(10, 4))
+        pro = {str(g.get("email", "")).lower() for g in result.get("pro") or [] if g.get("active", True)}
         for u in users[:100]:
-            self._text(f"{u['email']}   ·   {u['hours']} h   ·   {u.get('continent') or '—'}   ·   last {u['last_day']}",
-                       size=12)
+            line = ctk.CTkFrame(self.body, fg_color="transparent")
+            line.pack(fill="x", padx=10, pady=(4, 2))
+            if str(u["email"]).lower() in pro:
+                pro_badge(line).pack(side="left", padx=(0, 8))
+            ctk.CTkLabel(line, text=f"{u['email']}   ·   {u['hours']} h   ·   {u.get('continent') or '—'}   ·   "
+                                    f"last {u['last_day']}", anchor="w", font=ctk.CTkFont(size=12),
+                         text_color=self.colors["text"]).pack(side="left")
 
         daily = usage.get("daily") or []
         if daily:

@@ -188,13 +188,13 @@ SECURITY = Mode(
 ALL: tuple[Mode, ...] = (LOW, MID, HIGH, MAX, HYPERDRIVE, SECURITY)
 
 # JARVIS 2.5 Lite (beta, December 2026): our own model, not a provider. It answers through the
-# JARVIS account server (Supabase function jarvis25), which checks the account and the limit of
-# 2 questions per 2 hours. Offered to signed-in accounts with usage sharing on; not in the
+# JARVIS account server (Supabase function jarvis25), which checks the account and its limit
+# (supabase/tiers.sql). Offered to signed-in accounts with usage sharing on; not in the
 # click-to-cycle order, and not for Code mode. See jarvis/beta25.py.
 LITE25 = Mode(
     name="lite25",
     label="JARVIS 2.5 Lite",
-    blurb="Our own model · beta · 2 questions every 2 hours",
+    blurb="Our own model · beta · for JARVIS accounts",
     style="",
     # The answer length the server asks the model for (ANSWER_TOKENS in jarvis25, MAX_NEW_TOKENS
     # in the Space): 1500 is enough for a whole small program such as a snake game in HTML.

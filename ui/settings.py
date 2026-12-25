@@ -158,8 +158,13 @@ class SettingsWindow(ctk.CTkToplevel):
         self.account_label = ctk.CTkLabel(row, text=text, anchor="w", justify="left", wraplength=380,
                                           font=ctk.CTkFont(size=12, weight="bold"), text_color=self.colors["text"])
         self.account_label.pack(side="left", padx=12, pady=10)
+        from ui.accountui import pro_badge
+
+        self.pro_mark = pro_badge(row)
+        self._show_pro()
 
         def refresh():
+            self._show_pro()
             fresh = account.Account()
             self.account_label.configure(text=f"JARVIS account: {fresh.email}" if fresh.signed_in else
                                          "JARVIS account (optional): sync your chats and keys to your other devices")
@@ -172,6 +177,28 @@ class SettingsWindow(ctk.CTkToplevel):
         ctk.CTkButton(row, text="Manage" if acct.signed_in else "Set up", width=90, height=30,
                       fg_color=self.colors["accent_dim"], hover_color=self.colors["accent"],
                       command=open_window).pack(side="right", padx=10)
+
+    def _show_pro(self) -> None:
+        """PRO next to the account when the server says so; asked off the UI thread."""
+        import threading
+
+        from jarvis import coder25
+
+        def run():
+            pro = coder25.refresh().get("tier") == "pro"
+
+            def show():
+                if self.pro_mark.winfo_exists():
+                    if pro:
+                        self.pro_mark.pack(side="left", after=self.account_label)
+                    else:
+                        self.pro_mark.pack_forget()
+            try:
+                self.after(0, show)
+            except Exception:
+                pass
+
+        threading.Thread(target=run, daemon=True).start()
 
     def _add_row(self, parent, env_name: str, label: str, where: str, free: bool) -> None:
         row = ctk.CTkFrame(parent, fg_color="transparent")
@@ -279,6 +306,16 @@ class SettingsWindow(ctk.CTkToplevel):
         if self.original.get(modes.AGENT_ENV):
             entry.insert(0, self.original[modes.AGENT_ENV])
         self.entries[modes.AGENT_ENV] = entry
+
+        # The same choice as the "JARVIS engine" button on the Coding page.
+        from jarvis import coder25
+
+        engine = {"": "Automatic", "on": "Always first", "off": "Off"}
+        row = self._labelled(parent, "JARVIS engine for coding")
+        menu = ctk.CTkOptionMenu(row, values=list(engine.values()), width=150)
+        menu.set(engine.get(self.original.get(coder25.SETTING, "").strip().lower(), engine[""]))
+        menu.pack(side="left")
+        self.choices[coder25.SETTING] = (menu, {v: k for k, v in engine.items()})
 
         voices = {code: label for code, label in neural.VOICES}
         voices["offline"] = "Windows voice (offline)"

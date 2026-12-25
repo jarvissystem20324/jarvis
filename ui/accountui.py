@@ -21,6 +21,12 @@ import customtkinter as ctk
 from jarvis import account
 
 
+def pro_badge(parent) -> ctk.CTkLabel:
+    """The gold PRO mark shown next to a Pro account."""
+    return ctk.CTkLabel(parent, text="PRO", width=42, height=20, corner_radius=8, fg_color="#f5b301",
+                        text_color="#1a1200", font=ctk.CTkFont(size=11, weight="bold"))
+
+
 class AccountWindow(ctk.CTkToplevel):
     def __init__(self, parent, colors: dict, on_change=None):
         super().__init__(parent)
@@ -253,8 +259,33 @@ class AccountWindow(ctk.CTkToplevel):
                                             "Usage sharing is off: nothing more is recorded."))
 
         share.configure(command=changed)
+        self._plan_line()
         self._servers_line()
         self._admin_button()
+
+    def _plan_line(self) -> None:
+        """Free or Pro and what's left today, asked of the server."""
+        from jarvis import coder25
+
+        line = ctk.CTkLabel(self.body, text="", justify="left", anchor="w", wraplength=400,
+                            font=ctk.CTkFont(size=12), text_color=self.colors["text"])
+        line.pack(fill="x", padx=6, pady=(8, 2))
+
+        def run():
+            status = coder25.refresh()
+            text = coder25.plan_text(status)
+
+            def show():
+                if line.winfo_exists():
+                    line.configure(text=text or "Plan: couldn't ask the server just now")
+                    if status.get("tier") == "pro":
+                        pro_badge(self.body).place(relx=1.0, y=4, anchor="ne")
+            try:
+                self.after(0, show)
+            except Exception:
+                pass
+
+        threading.Thread(target=run, daemon=True).start()
 
     def _admin_button(self) -> None:
         """Admins only: asked of the server, which is what decides."""

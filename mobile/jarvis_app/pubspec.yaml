@@ -3,7 +3,7 @@ description: JARVIS for Android — chat with your own AI keys, and sync chats a
 publish_to: "none"
 # Build number = major*1000000 + minor*1000 + patch (15.0.2 -> 15000002), so it always goes up,
 # also past the per-ABI APKs Flutter numbers 1001/2001/4001 (the first phone installs).
-version: 15.2.0+15002000
+version: 15.3.0+15003000
 
 environment:
   sdk: ">=3.5.0 <4.0.0"

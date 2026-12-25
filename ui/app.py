@@ -1862,8 +1862,9 @@ class JarvisApp(EightUI, TenUI, ctk.CTk):
         if name == modes.LITE25.name:
             self._append_message(
                 "JARVIS",
-                "JARVIS 2.5 Lite (beta) is on: our own model. You get 2 questions every 2 hours, and a "
-                "question that fails isn't counted. The first answer can take a minute while it wakes up.",
+                "JARVIS 2.5 Lite (beta) is on: our own model. You get a few questions every 2 hours (the mode "
+                "picker shows how many are left), and a question that fails isn't counted. The first answer can "
+                "take a minute while it wakes up.",
                 is_user=False, record=False,
             )
 

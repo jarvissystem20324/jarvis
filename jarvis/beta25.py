@@ -2,8 +2,9 @@
 
 The app never talks to the model directly. It sends the conversation to the Supabase function
 jarvis25 with the user's session; the server checks the account (signed in, email verified,
-usage sharing on), the limit of 2 questions every 2 hours, and keeps the model's key. A failed
-answer isn't counted. Not for Code mode, and there is no coding agent in the beta.
+usage sharing on) and the questions left in these 2 hours (it sets how many: Free or Pro), and keeps
+the model's key. A failed answer isn't counted. Not for Code mode: the coding agent has its own
+models, see coder25.py.
 """
 
 from __future__ import annotations
@@ -13,7 +14,7 @@ from datetime import datetime
 
 from . import account
 
-LIMIT = 2
+LIMIT = 2            # what Free gets, until the server says what this account gets
 NOT_ALLOWED = ("JARVIS 2.5 Lite is a beta for JARVIS accounts. Sign in, then turn on usage sharing in "
                "Settings › Account, and it appears in the mode picker.")
 NO_CODE = "JARVIS 2.5 Lite (beta) is for chat. Code mode works with the other modes: pick Mid or Max."
@@ -25,8 +26,15 @@ NO_ANSWER = "JARVIS 2.5 Lite didn't answer. Your question wasn't counted."
 MAX_MESSAGES = 12
 MAX_CHARS = 12000
 
-# What the server said last, for the mode picker: {"remaining": int, "resets_at": "iso" or None, "admin": bool}.
+# What the server said last, for the mode picker:
+# {"remaining": int, "limit": int, "resets_at": "iso" or None, "admin": bool}.
 LAST: dict = {}
+
+
+def limit() -> int:
+    """Questions per 2 hours for this account."""
+    return int(LAST.get("limit") or LIMIT)
+
 
 _CODE = re.compile(r"^(.*) \((\d{3})\)$", re.S)
 
@@ -81,20 +89,22 @@ def status_line() -> str:
     if LAST.get("admin"):
         return "Our own model · beta · admin, not counted"
     if "remaining" not in LAST:
-        return f"Our own model · beta · {LIMIT} questions every 2 hours"
+        return f"Our own model · beta · {limit()} questions every 2 hours"
     left, iso = LAST["remaining"], LAST.get("resets_at")
     try:
         over = bool(iso) and datetime.fromisoformat(iso.replace("Z", "+00:00")).timestamp() <= datetime.now().timestamp()
     except ValueError:
         over = False
     if over:                                   # the window has ended since the server said so
-        return f"Our own model · beta · {LIMIT} of {LIMIT} left"
+        return f"Our own model · beta · {limit()} of {limit()} left"
     when = resets_at_local(iso)
-    line = f"Our own model · beta · {left} of {LIMIT} left"
-    return line + (f" · more at {when}" if when and left < LIMIT else "")
+    line = f"Our own model · beta · {left} of {limit()} left"
+    return line + (f" · more at {when}" if when and left < limit() else "")
 
 
 def _remember(answer: dict) -> None:
+    if answer.get("limit"):
+        LAST["limit"] = max(int(answer["limit"]), 1)
     if "remaining" in answer:
         LAST.update({"remaining": max(int(answer.get("remaining") or 0), 0),
                      "resets_at": answer.get("resets_at"), "admin": bool(answer.get("admin"))})

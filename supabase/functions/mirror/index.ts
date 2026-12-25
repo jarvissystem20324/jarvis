@@ -6,7 +6,7 @@
 // This function asks A who that token belongs to (so only the account's owner can mirror it,
 // and the email always comes from A, never from the request), then creates or updates the same
 // account here with the same password, and copies its profile (the encrypted key blobs, which
-// this server can't open) and admin flag. Synced items are copied by the app itself.
+// this server can't open), admin flag and Pro gift. Synced items are copied by the app itself.
 //
 // Deployed with verify_jwt off: the caller's token is from the other server, so it is checked
 // against that server below instead.
@@ -73,6 +73,7 @@ Deno.serve(async (req) => {
   // Its profile and admin flag over there (row-level security lets the owner read them).
   let profile: Record<string, unknown> | null = null;
   let isAdmin = false;
+  let gift: Record<string, unknown> | null | undefined;       // undefined: couldn't be read, so leave it
   try {
     const rows = await fetch(`${peer.url}/rest/v1/profiles?user_id=eq.${peerUser.id}&select=*`,
       { headers: asPeer, signal: AbortSignal.timeout(15_000) });
@@ -80,6 +81,9 @@ Deno.serve(async (req) => {
     const admin = await fetch(`${peer.url}/rest/v1/rpc/is_admin`,
       { method: "POST", headers: asPeer, body: "{}", signal: AbortSignal.timeout(15_000) });
     if (admin.ok) isAdmin = (await admin.json()) === true;
+    const gifts = await fetch(`${peer.url}/rest/v1/pro_gifts?user_id=eq.${peerUser.id}&select=gifted_at,expires_at`,
+      { headers: asPeer, signal: AbortSignal.timeout(15_000) });
+    if (gifts.ok) gift = ((await gifts.json()) as Record<string, unknown>[])[0] ?? null;
   } catch {
     // the account itself still gets mirrored; the profile follows on the next sign-in
   }
@@ -110,6 +114,15 @@ Deno.serve(async (req) => {
     if (error) return reply({ error: "server", message: "Couldn't copy the profile here." }, 500);
   }
   if (isAdmin) await db.from("admins").upsert({ user_id: userId }, { onConflict: "user_id" });
+
+  // The newest change wins, so a gift that was taken back stays taken back (see end_pro in tiers.sql).
+  if (gift) {
+    const { data: mine } = await db.from("pro_gifts").select("gifted_at").eq("user_id", userId).maybeSingle();
+    if (!mine || new Date(String(gift.gifted_at)) > new Date(mine.gifted_at)) {
+      await db.from("pro_gifts").upsert({ user_id: userId, gifted_at: gift.gifted_at, expires_at: gift.expires_at },
+        { onConflict: "user_id" });
+    }
+  }
 
   return reply({ ok: true, profile: !!profile });
 });

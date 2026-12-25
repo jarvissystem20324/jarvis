@@ -3,7 +3,8 @@
 // The JARVIS app sends {messages, mode} with the user's Supabase session. This function:
 //   1. checks the user is signed in with a verified email and has usage sharing on,
 //   2. refuses Code and agent mode (no coding agent in the beta),
-//   3. takes one of the user's 2 requests per 2 hours (admins aren't counted),
+//   3. takes one of the user's requests for these 2 hours: Free 2 (4 until 15 January 2027), Pro 10,
+//      decided by jarvis_tier() in supabase/tiers.sql (admins aren't counted),
 //   4. asks the private Hugging Face Space and returns the answer,
 //   5. gives the request back if the model couldn't answer.
 // The Hugging Face token lives only here (secret JARVIS25_HF_TOKEN), never in the app.
@@ -11,7 +12,7 @@
 
 import { createClient } from "jsr:@supabase/supabase-js@2";
 
-const LIMIT = 2;                          // requests per user per window
+const BASE_LIMIT = 2;                     // Free's requests per window, if the plan can't be read
 const WINDOW_MS = 2 * 60 * 60 * 1000;     // 2 hours from the first request (matches beta_take)
 const SPACE = Deno.env.get("JARVIS25_SPACE_URL") ?? "https://mgomery583-jarvis-2-5-lite-beta.hf.space";
 const HF_TOKEN = Deno.env.get("JARVIS25_HF_TOKEN") ?? "";
@@ -124,8 +125,13 @@ Deno.serve(async (req) => {
       message: "JARVIS 2.5 Lite is for accounts with usage sharing on. Turn it on in Settings › Account.",
     }, 403);
   }
+  const { data: plans } = await admin.rpc("jarvis_tier", { p_user: user.id });
+  const plan = Array.isArray(plans) ? plans[0] : plans;
+  const LIMIT: number = plan?.chat_limit ?? BASE_LIMIT;
+  const tier: string = plan?.tier ?? "free";
+
   if (body.action === "status") {
-    if (isAdmin) return reply({ limit: LIMIT, remaining: LIMIT, resets_at: null, admin: true });
+    if (isAdmin) return reply({ limit: LIMIT, remaining: LIMIT, resets_at: null, admin: true, tier });
     const { data: row } = await admin.from("beta_requests").select("used, window_start")
       .eq("user_id", user.id).maybeSingle();
     const ends = row ? new Date(new Date(row.window_start).getTime() + WINDOW_MS) : null;
@@ -135,6 +141,7 @@ Deno.serve(async (req) => {
       remaining: active ? Math.max(LIMIT - row!.used, 0) : LIMIT,
       resets_at: active ? ends!.toISOString() : null,
       admin: false,
+      tier,
     });
   }
 
@@ -156,6 +163,7 @@ Deno.serve(async (req) => {
       return reply({
         error: "limit",
         remaining: 0,
+        limit: LIMIT,
         resets_at: resetsAt,
         message: `You've used your ${LIMIT} JARVIS 2.5 Lite requests. More in 2 hours.`,
       }, 429);
@@ -165,7 +173,7 @@ Deno.serve(async (req) => {
 
   try {
     const answer = await askSpace(messages, deadline);
-    return reply({ reply: answer, remaining, limit: LIMIT, resets_at: resetsAt, admin: isAdmin });
+    return reply({ reply: answer, remaining, limit: LIMIT, resets_at: resetsAt, admin: isAdmin, tier });
   } catch (error) {
     if (!isAdmin) await admin.rpc("beta_refund", { p_user: user.id });
     console.error("jarvis25:", String(error));
