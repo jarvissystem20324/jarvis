@@ -10,6 +10,9 @@ import tkinter
 import pytest
 
 from jarvis import account, beta25, modes
+from tests.test_gui import _display_available
+
+pytestmark = pytest.mark.skipif(not _display_available(), reason="no display")
 
 
 class FakeAccount:

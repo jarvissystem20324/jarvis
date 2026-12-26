@@ -1475,6 +1475,11 @@ class DesignPage(DesignTools, ctk.CTkFrame):
         box.bind("<Control-Return>", lambda e: (self._commit_editor(), "break")[1])
         box.bind("<FocusOut>", lambda e: self.after(10, self._focus_left))
 
+    def take_keyboard(self) -> None:
+        """Shortcuts work as soon as the page opens, unless a text is already being edited."""
+        if not self._editor:
+            self.canvas.focus_set()
+
     def _focus_left(self) -> None:
         """The editor lost focus: finish if you moved to something else in the
         window, but keep typing if the whole window lost it (Alt+Tab away)."""

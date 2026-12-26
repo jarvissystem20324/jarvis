@@ -206,6 +206,17 @@ def test_jobs_are_sorted_by_what_they_ask(tmp_path):
     assert cowork.find_url("fill https://ex.com/a?b=1, please") == "https://ex.com/a?b=1"
 
 
+def test_mac_and_linux_folders_are_understood():
+    def path(goal):
+        found = cowork._POSIX_PATH.search(goal)
+        return found and found.group(1)
+
+    assert path("compare the PDFs in /Users/ali/Offers") == "/Users/ali/Offers"
+    assert path("summarise (folder: ~/Offers)").startswith("~/Offers")
+    for other in ("research https://example.com/a/b", "pdf and/or docx", "what is 1 / 2"):
+        assert path(other) is None, other
+
+
 def test_mailto_opens_a_draft_without_sending():
     url = cowork.mailto({"to": "ali@example.com", "subject": "Re: Hi & bye", "body": "Merhaba\nGörüşürüz"})
     assert url.startswith("mailto:ali@example.com?subject=Re%3A%20Hi%20%26%20bye&body=")

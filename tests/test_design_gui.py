@@ -160,6 +160,32 @@ def test_double_click_edits_text_in_place(page):
     assert model.find(page.page, el["id"])["text"] == "Your title"
 
 
+def test_opening_the_page_never_takes_the_keyboard_from_an_open_editor(page, app, monkeypatch):
+    """The page asks for the keyboard a moment after it opens. On a slow PC that came
+    after a quick double-click, and closed the text editor that had just opened."""
+    late = []
+    with monkeypatch.context() as patch:
+        patch.setattr(page, "after", lambda ms, job=None, *args: late.append(job))
+        app._show_tab("design")
+    page.add_text("title")
+    page.edit_text()
+    box = page._editor[0]
+    settle(page)
+    assert box.focus_lastfor() is box
+    for job in late:                    # the slow PC: what opening the page asked for comes only now
+        job()
+    settle(page)
+    assert page._editor is not None and box.focus_lastfor() is box
+
+
+def settle(page, ms=120):
+    """Let the window's own short timers run."""
+    done = []
+    page.after(ms, lambda: done.append(True))
+    while not done:
+        page.update()
+
+
 def test_the_text_editor_survives_alt_tab(page, monkeypatch):
     el = page.add_text("body")
     page.edit_text()

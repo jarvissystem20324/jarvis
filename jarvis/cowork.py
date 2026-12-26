@@ -41,6 +41,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from . import apps, kit, library, providers, security, shield
+from .config import IS_WINDOWS
 
 KINDS = ("folder", "inbox", "form", "research", "general", "scratch", "install", "browse")
 KIND_LABELS = {"folder": "Folder report", "inbox": "Inbox triage", "form": "Form filler",
@@ -126,6 +127,9 @@ class Job:
 
 _URL = re.compile(r"https?://[^\s<>\"']+", re.I)
 _WIN_PATH = re.compile(r"[\"']?([A-Za-z]:[\\/][^\"'\n|<>*?]*)[\"']?")
+# /Users/ali/Offers or ~/Offers, but not the slashes in a web address, "and/or" or "1 / 2".
+_POSIX_PATH = re.compile(r"(?<![\w:/.~])[\"']?(~?/[^\s/\"'|<>*?][^\"'\n|<>*?]*)[\"']?")
+_PATH = _WIN_PATH if IS_WINDOWS else _POSIX_PATH
 _FORM = re.compile(r"\b(fill|form|application|apply|doldur|başvuru formu|formu)\b", re.I)
 _INBOX = re.compile(r"\b(inbox|e-?mails?|mail|gmail|outlook|e-?posta|gelen kutu\w*|maillerim\w*)\b", re.I)
 _FOLDER = re.compile(r"\b(folder|directory|pdfs?|files|documents|invoices|offers|cvs|klasör\w*|dosyalar\w*|"
@@ -145,12 +149,12 @@ def find_url(goal: str) -> str:
 
 def find_paths(goal: str) -> list[Path]:
     out = []
-    for match in _WIN_PATH.finditer(goal or ""):
+    for match in _PATH.finditer(goal or ""):
         raw = match.group(1).strip().rstrip(".,;)")
         # A path may run into the next words ("C:\Offers and make a table"): try shorter.
         words = raw.split(" ")
         for cut in range(len(words), 0, -1):
-            candidate = Path(" ".join(words[:cut]).rstrip(".,;)"))
+            candidate = Path(" ".join(words[:cut]).rstrip(".,;)")).expanduser()
             if candidate.exists():
                 out.append(candidate)
                 break
@@ -379,9 +383,9 @@ def _plain(text: str) -> str:
 
 
 def _goal_words(goal: str) -> str:
-    """The job without its folder: '(folder: …)' and Windows paths removed."""
+    """The job without its folder: '(folder: …)' and paths removed."""
     text = re.sub(r"\(folder:[^)]*\)", " ", goal or "", flags=re.I)
-    return _WIN_PATH.sub(" ", text)
+    return _PATH.sub(" ", text)
 
 
 def named_files(goal: str, files: list[Path]) -> tuple[list[Path], str]:

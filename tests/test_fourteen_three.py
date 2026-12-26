@@ -3,6 +3,7 @@ the logo) and the Code tab's toolbar (files, changes, plan, built-in preview).""
 
 from __future__ import annotations
 
+import sys
 import urllib.request
 
 import pytest
@@ -270,4 +271,5 @@ def test_the_tray_is_on_by_default_and_can_be_turned_off(monkeypatch):
     assert tray.enabled()
     monkeypatch.setenv("JARVIS_TRAY", "off")
     assert not tray.enabled()
-    assert tray.Tray(object()).available()
+    if sys.platform == "win32":          # elsewhere it depends on the desktop, and a server has none
+        assert tray.Tray(object()).available()

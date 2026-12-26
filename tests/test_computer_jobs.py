@@ -220,6 +220,10 @@ def test_the_cursor_shows_before_every_click_and_enter_is_never_a_commit():
     assert ("enter",) not in backend.log
 
 
+from tests.test_gui import _display_available, app  # noqa: E402,F401
+
+
+@pytest.mark.skipif(not _display_available(), reason="no display")
 def test_the_cursor_and_live_view_appear_in_the_window(app):
     app._pointer.move(200, 200, "testing", "click")
     app.update()
@@ -229,4 +233,3 @@ def test_the_cursor_and_live_view_appear_in_the_window(app):
     assert app._liveview.win is not None
 
 
-from tests.test_gui import app  # noqa: E402,F401

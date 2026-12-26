@@ -1,4 +1,6 @@
-openai>=2.48.0
+# Exact on purpose: version 3 builds its errors differently, and every build and test
+# should use the version JARVIS was tested with. Raise it by hand and run the tests.
+openai==2.48.0
 python-dotenv>=1.2.2
 customtkinter>=6.0.0
 pillow>=12.0.0

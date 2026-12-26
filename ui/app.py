@@ -1632,7 +1632,7 @@ class JarvisApp(EightUI, TenUI, ctk.CTk):
             page = self.design_page()
             page.grid(row=0, column=0, sticky="nsew")
             page.after(30, page.redraw)
-            page.after(60, page.canvas.focus_set)
+            page.after(60, page.take_keyboard)
             return
         elif tab == "chat":
             self.chat_frame.grid(row=0, column=0, sticky="nsew")
