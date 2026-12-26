@@ -1460,6 +1460,7 @@ class DesignPage(DesignTools, ctk.CTkFrame):
         left, top, right, bottom = model.bbox(el)
         x, y = self._to_canvas(left, top)
         w, h = max(60.0, (right - left) * self._scale), max(30.0, (bottom - top) * self._scale)
+        self._scroll_to(x, y, w, h)
         size = max(9, int(el.get("size", 30) * self._scale)) if el["type"] != "table" else 12
         bg = el.get("fill") or self.page.get("bg") or "#ffffff"
         box = tkinter.Text(self.canvas, wrap="word", bd=1, relief="solid", undo=True, padx=4, pady=2,
@@ -1469,11 +1470,40 @@ class DesignPage(DesignTools, ctk.CTkFrame):
         window = self.canvas.create_window(x, y, window=box, anchor="nw", width=w, height=max(h, size * 2.4),
                                            tags="editor")
         self._editor = (box, window, el["id"])
+        # Tk gives the keyboard only to what is already drawn; until then it stays with
+        # the page, where the first letters would be lost and Delete removes the text.
+        # So draw the box now, and ask again whenever it comes (back) into sight.
+        box.bind("<Visibility>", lambda e: self._keyboard_to_editor(box))
+        box.update_idletasks()
+        if not self._editor or self._editor[0] is not box:
+            return
         box.focus_set()
         box.tag_add("sel", "1.0", "end-1c")
         box.bind("<Escape>", lambda e: (self._commit_editor(cancel=True), "break")[1])
         box.bind("<Control-Return>", lambda e: (self._commit_editor(), "break")[1])
         box.bind("<FocusOut>", lambda e: self.after(10, self._focus_left))
+
+    def _scroll_to(self, x: float, y: float, w: float, h: float) -> None:
+        """Bring this part of the canvas into view, if it isn't there already."""
+        canvas = self.canvas
+        across, down = canvas.winfo_width(), canvas.winfo_height()
+        moved = False
+        if x + min(w, 60) > canvas.canvasx(across) or x + min(w, 60) < canvas.canvasx(0):
+            canvas.xview_moveto(max(0.0, (x - MARGIN) / self._region[2]))
+            moved = True
+        if y + min(h, 30) > canvas.canvasy(down) or y + min(h, 30) < canvas.canvasy(0):
+            canvas.yview_moveto(max(0.0, (y - MARGIN) / self._region[3]))
+            moved = True
+        if moved:
+            self.redraw_overlay()
+
+    def _keyboard_to_editor(self, box) -> None:
+        """The editor has just been drawn: type into it, unless you are already typing elsewhere."""
+        try:
+            if self._editor and self._editor[0] is box and box.focus_lastfor() in (self.canvas, self.winfo_toplevel()):
+                box.focus_set()
+        except (KeyError, tkinter.TclError):
+            pass
 
     def take_keyboard(self) -> None:
         """Shortcuts work as soon as the page opens, unless a text is already being edited."""

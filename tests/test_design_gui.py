@@ -52,6 +52,25 @@ def editor_box(page):
     return page._editor[0]
 
 
+def on_screen(app):
+    """Make sure the window is really showing: Tk gives the keyboard only to what is drawn."""
+    app.deiconify()
+    for _ in range(40):
+        settle(app, 50)
+        if app.winfo_viewable():
+            return
+    raise AssertionError(f"the window never appeared (state {app.state()})")
+
+
+def has_keyboard(page, box):
+    """True, or a failure that says what Tk was thinking."""
+    owner = box.focus_lastfor()
+    assert owner is box, (f"the keyboard is on {owner}; box drawn {box.winfo_ismapped()}, canvas drawn "
+                          f"{page.canvas.winfo_ismapped()}, window {page.winfo_toplevel().state()}, box at "
+                          f"{page.canvas.coords(page._editor[1])} of {page._region}")
+    return True
+
+
 CLOCK = [100_000]
 
 
@@ -183,6 +202,7 @@ def test_opening_the_page_never_takes_the_keyboard_from_an_open_editor(page, app
     """The page asks for the keyboard a moment after it opens. On a slow PC that came
     after a quick double-click, and closed the text editor that had just opened."""
     late = []
+    on_screen(app)
     with monkeypatch.context() as patch:
         patch.setattr(page, "after", lambda ms, job=None, *args: late.append(job))
         app._show_tab("design")
@@ -191,11 +211,49 @@ def test_opening_the_page_never_takes_the_keyboard_from_an_open_editor(page, app
     box = editor_box(page)
     settle(page)
     assert editor_box(page) is box
-    assert box.focus_lastfor() is box
+    assert has_keyboard(page, box)
     for job in late:                    # the slow PC: what opening the page asked for comes only now
         job()
     settle(page)
-    assert editor_box(page) is box and box.focus_lastfor() is box
+    assert editor_box(page) is box and has_keyboard(page, box)
+
+
+def test_the_first_letters_go_into_the_text_editor(page, app):
+    """The box used to get the keyboard only once Tk had drawn it. On a busy PC the first
+    letters went to the page behind it, where Delete removes the whole text."""
+    on_screen(app)
+    page.add_text("title")
+    page.edit_text()
+    assert has_keyboard(page, editor_box(page))          # at once: nothing has been redrawn yet
+
+
+def test_editing_a_text_that_is_scrolled_away_brings_it_into_view(page, app):
+    """Outside the visible part the box was never drawn, so it never got the keyboard."""
+    on_screen(app)
+    el = page.add_text("caption")
+    el.update(x=0, y=0, w=200, h=40)
+    page.set_zoom(4.0)
+    settle(page)
+    page.canvas.xview_moveto(1.0)
+    page.canvas.yview_moveto(1.0)
+    settle(page)
+    page.edit_text()
+    box = editor_box(page)
+    settle(page)
+    assert box.winfo_ismapped() and has_keyboard(page, box)
+
+
+def test_the_text_editor_gets_the_keyboard_when_the_window_comes_back(page, app):
+    on_screen(app)
+    page.add_text("body")
+    app.withdraw()
+    settle(page)
+    page.edit_text()
+    box = editor_box(page)
+    page.canvas.focus_set()          # whatever asks while it can't be seen
+    on_screen(app)
+    settle(page)
+    assert editor_box(page) is box and has_keyboard(page, box)
 
 
 def settle(page, ms=120):

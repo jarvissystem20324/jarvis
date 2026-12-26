@@ -29,6 +29,8 @@ PAGES: tuple[PageInfo, ...] = (
     PageInfo("home", "🏠", "Home", "Main", "ui.pages.home:HomePage", "dashboard widgets start"),
     PageInfo("chat", "💬", "Chat", "Main", "", "talk ask conversation", nav=False),
     PageInfo("tools", "🧰", "Tools", "Main", "ui.pages.tools:ToolsPage", "every command all tools"),
+    PageInfo("artifacts", "🗂", "Artifacts", "Main", "ui.pages.artifacts:ArtifactsPage",
+             "files made documents slides html output results"),
     PageInfo("image", "🎨", "Image Gen", "Main", "", "picture generate"),
     PageInfo("design", "🖌", "Design", "Main", "", "slides poster logo"),
     PageInfo("code", "⌨", "Coding", "Main", "ui.pages.coding:CodingPage", "ide editor code project", nav=False),

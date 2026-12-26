@@ -65,11 +65,17 @@ class Reminder:
 
     def when(self) -> str:
         moment = datetime.fromtimestamp(self.due)
-        delta = self.due - time.time()
+        now = time.time()
+        if 0 <= now - self.created < 2:
+            now = self.created      # just set: "in 20 minutes" is 20m, not 19m 59s
+        delta = self.due - now
         if delta < 0:
             return f"was due {moment:%H:%M}"
+        delta = round(delta)
         if delta < 3600:
-            minutes, seconds = divmod(int(delta), 60)
+            minutes, seconds = divmod(delta, 60)
+            if minutes and not seconds:
+                return f"in {minutes}m"
             return f"in {minutes}m {seconds:02d}s" if minutes else f"in {seconds}s"
         day = "today" if moment.date() == datetime.now().date() else f"{moment:%a %d %b}"
         return f"{day} at {moment:%H:%M}"

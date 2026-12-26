@@ -20,7 +20,7 @@ from jarvis.brain import Cancelled
 from jarvis.assistant import Jarvis, JarvisResponse
 from jarvis.config import get_output_dir
 from jarvis.images import DEFAULT_QUALITY, QUALITIES, SIZES
-from jarvis import applock, cowork, i18n, intents, reminders, schedule, updater
+from jarvis import applock, artifacts, cowork, i18n, intents, reminders, schedule, updater
 from ui import notify, render, theme
 from ui.sliders import SlidingTabs
 from ui.eightui import FIRE_KINDS, EightUI
@@ -158,6 +158,7 @@ class JarvisApp(EightUI, TenUI, ctk.CTk):
         self._show_tab("chat")
         # Cowork jobs report from their own threads; every update comes back here.
         cowork.manager.subscribe(lambda job: safe_after(self, lambda j=job: self._cowork_update(j)))
+        artifacts.on_added = lambda made: safe_after(self, lambda: self._artifacts_ready(made))
         self.protocol("WM_DELETE_WINDOW", self._on_close)
         # 14.4: minimize to the system tray.
         from ui.tray import Tray

@@ -1141,6 +1141,10 @@ class Manager:
                 step.status = "failed" if job.status == "failed" else "skipped"
         job.finished = time.time()
         security.audit.record("cowork", f"#{job.id} {job.status}", job.error[:120] or job.result[:120])
+        if job.outputs:
+            from . import artifacts
+
+            artifacts.add(job.outputs, "Cowork", job.title)
         self.save()
         self.notify(job)
 

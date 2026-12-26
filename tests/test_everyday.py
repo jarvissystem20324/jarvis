@@ -619,6 +619,22 @@ def test_saying_remind_me_sets_a_reminder(jarvis):
     assert [r.text for r in reminders.board.items] == ["call Ata"]
 
 
+def test_a_new_reminder_says_the_time_you_asked_for(jarvis):
+    """15.3.1 answered "remind me in 20 minutes" with "in 19m 59s"."""
+    assert "in 20m:" in jarvis.process("remind me in 20 minutes to call Ata").text
+    assert "in 45s:" in jarvis.process("remind me in 45 seconds to stir").text
+
+
+def test_a_reminder_counts_down_afterwards(monkeypatch):
+    item = reminders.Reminder(1, "reminder", "call Ata", due=10_000.0 + 1200, created=10_000.0)
+    for passed, says in ((0.4, "in 20m"), (30, "in 19m 30s"), (60, "in 19m"), (1190, "in 10s"), (1201, "was due")):
+        monkeypatch.setattr(reminders.time, "time", lambda p=passed: 10_000.0 + p)
+        assert item.when().startswith(says)
+    late = reminders.Reminder(2, "reminder", "", due=10_000.0 + 3599.99, created=10_000.0)
+    monkeypatch.setattr(reminders.time, "time", lambda: 10_000.0)
+    assert " at " in late.when()          # an hour away is a clock time, never "in 60m"
+
+
 def test_remind_me_without_a_time_is_a_question(jarvis, monkeypatch):
     monkeypatch.setattr(jarvis.brain, "chat", lambda text, **k: "We discussed the budget.")
     assert jarvis.process("remind me what we discussed").text == "We discussed the budget."

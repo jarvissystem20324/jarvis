@@ -641,6 +641,12 @@ class Jarvis(Everyday, Extras, Toolkit, Eight):
         except agent.AgentError as exc:
             return f"The run stopped: {exc}"
         security.audit.record("agent done", wanted[:120])
+        from . import artifacts
+
+        made = artifacts.add(artifacts.from_project(path for path, _backup in self._agent.written), "Coding agent",
+                             wanted[:120])
+        if made:
+            report += f"\n\n🗂 In Artifacts: {artifacts.describe(made)}"
         return report
 
     def code_question(self, question: str) -> str:

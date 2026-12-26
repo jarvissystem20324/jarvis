@@ -93,6 +93,7 @@ class JobCard(ctk.CTkFrame):
             self._button(f"Open {path.suffix.lstrip('.').upper() or 'file'}", lambda p=path: self.panel.open(p))
         if existing:
             self._button("📂", lambda p=existing[0]: self.panel.folder(p))
+            self._button("🗂 Artifacts", lambda: self.panel.app._show_tab("artifacts"))
             self._button("↶ Undo", lambda: self.panel.undo(job.id))
         if job.status in {"failed", "stopped"}:
             self._button("Retry", lambda: self.panel.retry(job))

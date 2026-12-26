@@ -171,6 +171,24 @@ class TenUI:
         if setting_on("JARVIS_TOASTS"):
             self.toast(alert.title, alert.body, alert.page, alert.kind)
 
+    def _artifacts_ready(self, made: list) -> None:
+        """An agent finished: a card that opens Artifacts, unless you're already looking at it."""
+        from jarvis import artifacts
+
+        if getattr(self, "active_tab", "") == "artifacts":
+            self.page("artifacts").load()
+            return
+        if not setting_on("JARVIS_TOASTS"):
+            return
+        try:
+            away = self.focus_displayof() is None
+        except (KeyError, tkinter.TclError):
+            away = False
+        if away and made[0].source == "Cowork":
+            return                     # Cowork already sent a Windows notification
+        self.toast(f"🗂 {made[0].source} finished", f"{artifacts.describe(made)} — click to see it in Artifacts",
+                   page="artifacts", kind="ok")
+
     def toast(self, title: str, body: str = "", page: str = "", kind: str = "info", seconds: float = 7.0) -> None:
         """A small card in the corner of the screen that fades away."""
         colors = _ui().COLORS
