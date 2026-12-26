@@ -14,6 +14,7 @@ folder, so each importer is patched by name below.
 
 from __future__ import annotations
 
+import gc
 import os
 import sys
 from pathlib import Path
@@ -40,6 +41,30 @@ os.environ["JARVIS_UPDATE_URL"] = "off"
 # 10.5.2's plain-words commands ask a model which command was meant; tests
 # that stub only brain.chat would otherwise reach a real provider.
 os.environ["JARVIS_AUTO_COMMANDS"] = "off"
+# Win+D while the tests run minimizes their windows too, and JARVIS then moves to
+# the tray: a real icon by the developer's clock, whose thread kept the test, or
+# the finished test run, waiting for ever.
+os.environ["JARVIS_TRAY"] = "off"
+
+
+# Python clears up unreachable objects on whichever thread happens to be running.
+# When that was a background thread and the objects were windows left by earlier
+# tests, every one waited a second for a main loop that a test run doesn't have,
+# or Tcl stopped the whole process: the likely reason GitHub's Windows runs hung
+# for 30 minutes. So here they are only ever cleared up on the main thread, between tests.
+# (JARVIS itself is not affected: its one window lives until it closes.)
+gc.disable()
+_TESTS_RUN = [0]
+
+
+def pytest_runtest_logfinish(nodeid, location):
+    _TESTS_RUN[0] += 1
+    if _WINDOWS_MADE or _TESTS_RUN[0] % 50 == 0:
+        _WINDOWS_MADE.clear()
+        gc.collect()
+
+
+_WINDOWS_MADE: list[bool] = []
 
 
 @pytest.fixture(autouse=True)
@@ -79,6 +104,7 @@ def _windows_stay_out_of_sight(monkeypatch):
         original = cls.__init__
 
         def __init__(self, *args, **kwargs):
+            _WINDOWS_MADE.append(True)
             original(self, *args, **kwargs)
             hide(self)
 

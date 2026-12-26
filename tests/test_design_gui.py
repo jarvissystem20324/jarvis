@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import json
 import re
+import traceback
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -30,7 +32,24 @@ def page(app, monkeypatch):
     design_page.fit()
     app.update()
     design_page.opened = opened
+    # If the text editor closes when it shouldn't, the test can say what closed it.
+    design_page.closed_by = []
+    commit = design_page._commit_editor
+
+    def recorded(cancel=False):
+        if design_page._editor:
+            stack = [f"{Path(f.filename).name}:{f.lineno} {f.name}" for f in traceback.extract_stack()[-9:-1]]
+            design_page.closed_by.append((stack, "keyboard was on", str(app.tk.call("focus"))))
+        return commit(cancel)
+
+    monkeypatch.setattr(design_page, "_commit_editor", recorded)
     return design_page
+
+
+def editor_box(page):
+    """The open text editor's box, or a failure that says what closed it."""
+    assert page._editor is not None, f"the text editor isn't open; closed by: {page.closed_by}"
+    return page._editor[0]
 
 
 CLOCK = [100_000]
@@ -151,7 +170,7 @@ def test_double_click_edits_text_in_place(page):
     el = page.add_text("title")
     cx, cy = model.center(el)
     click(page, cx, cy, double=True)
-    box = page._editor[0]
+    box = editor_box(page)
     box.delete("1.0", "end")
     box.insert("1.0", "Merhaba dünya")
     page._commit_editor()
@@ -169,13 +188,14 @@ def test_opening_the_page_never_takes_the_keyboard_from_an_open_editor(page, app
         app._show_tab("design")
     page.add_text("title")
     page.edit_text()
-    box = page._editor[0]
+    box = editor_box(page)
     settle(page)
+    assert editor_box(page) is box
     assert box.focus_lastfor() is box
     for job in late:                    # the slow PC: what opening the page asked for comes only now
         job()
     settle(page)
-    assert page._editor is not None and box.focus_lastfor() is box
+    assert editor_box(page) is box and box.focus_lastfor() is box
 
 
 def settle(page, ms=120):
