@@ -22,6 +22,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import subprocess
 import sys
 import urllib.error
@@ -130,11 +131,14 @@ def preview_url() -> str:
 
 
 def parse_version(text: str) -> tuple[int, ...]:
-    """'2.10.1' -> (2, 10, 1). Unparseable pieces sort as 0."""
+    """'2.10.1' -> (2, 10, 1). Unparseable pieces sort as 0.
+
+    A preview's number counts after the version it belongs to: '15.4.21q1' ->
+    (15, 4, 21, 1). Run together it read as 15.4.211, newer than 15.4.22.
+    """
     parts = []
     for chunk in str(text).strip().lstrip("vV").split("."):
-        digits = "".join(c for c in chunk if c.isdigit())
-        parts.append(int(digits) if digits else 0)
+        parts += [int(n) for n in re.findall(r"[0-9]+", chunk)] or [0]
     return tuple(parts) or (0,)
 
 

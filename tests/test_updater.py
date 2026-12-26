@@ -28,6 +28,13 @@ from jarvis import updater
     ("3.3", "4.0", False),       # never "update" backwards
     ("v5.0", "4.0.1", True),
     ("5.0", "garbage", True),
+    ("15.4.21q1", "15.3.1", True),       # a preview is newer than the last release
+    ("15.4.21q2", "15.4.21q1", True),
+    ("15.4.21q10", "15.4.21q9", True),
+    ("15.4.21q1", "15.4.21q1", False),
+    ("15.4.22", "15.4.21q1", True),      # it used to read as 15.4.211
+    ("16.0.0", "15.4.21q2", True),
+    ("15.3.1", "15.4.21q1", False),
 ])
 def test_version_ordering(candidate, current, newer):
     assert updater.is_newer(candidate, current) is newer
