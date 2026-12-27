@@ -43,10 +43,11 @@ from pathlib import Path
 from . import apps, kit, library, providers, security, shield
 from .config import IS_WINDOWS
 
-KINDS = ("folder", "inbox", "form", "research", "general", "scratch", "install", "browse")
+KINDS = ("folder", "inbox", "form", "research", "general", "scratch", "install", "browse", "slides", "website",
+         "project")
 KIND_LABELS = {"folder": "Folder report", "inbox": "Inbox triage", "form": "Form filler",
                "research": "Research", "general": "Job", "scratch": "Scratch game", "install": "Install",
-               "browse": "Web search"}
+               "browse": "Web search", "slides": "Presentation", "website": "Website", "project": "Coding project"}
 
 PLANNER = (("groq", "openai/gpt-oss-120b"),)
 MAX_FILES = 120
@@ -188,6 +189,17 @@ _WATCH = re.compile(r"\b(chrome|edge|browser|google it|in front of|search (on|in
                     r"tarayıcı\w*|google'?da ara)\b", re.I)
 
 
+_MAKE = r"\b(make|create|build|prepare|design|write|need|want)\b"
+_MAKE_TR = r"\b(yap\w*|hazırla\w*|oluştur\w*|tasarla\w*|kur\w*|istiyorum)\b"
+_DECK = r"\b(presentation|slides?|slide ?show|slide deck|powerpoint|pptx)\b"
+_DECK_TR = r"\b(sunum\w*|slayt\w*|powerpoint)\b"
+_SITE = r"\b(web ?site|web ?page|landing page|web app)\b"
+_SITE_TR = r"\b(web ?site\w*|web sayfa\w*|internet site\w*)\b"
+# The thing asked for comes soon after "make" (or just before "yap"): "write notes about slides" isn't a deck.
+_SLIDES = re.compile(rf"{_MAKE}\W+(?:\w+\W+){{0,5}}?{_DECK}|{_DECK_TR}(?:\W+\w+){{0,3}}?\W+{_MAKE_TR}", re.I)
+_WEBSITE = re.compile(rf"{_MAKE}\W+(?:\w+\W+){{0,5}}?{_SITE}|{_SITE_TR}(?:\W+\w+){{0,3}}?\W+{_MAKE_TR}", re.I)
+
+
 def detect_kind(goal: str) -> str:
     text = goal or ""
     if _SCRATCH.search(text):
@@ -203,6 +215,10 @@ def detect_kind(goal: str) -> str:
         return "inbox"
     if find_folder(text) is not None or (_FOLDER.search(text) and _REPORT.search(text)):
         return "folder"
+    if _SLIDES.search(text):
+        return "slides"
+    if _WEBSITE.search(text):
+        return "website"
     if _RESEARCH.search(text) or text.rstrip().endswith("?"):
         return "research"
     return "general"
@@ -1034,8 +1050,70 @@ def run_browse(ctx: Context) -> str:
     return f"🔎 Searched “{query}” — the results are open in the browser.\n\n{answer.strip()}"
 
 
+# --- 15.4.21q2: a real presentation, a website, and the coding agent on the open project ---------------
+
+def run_slides(ctx: Context) -> str:
+    from .design import ai, model, pptxio
+
+    goal = ctx.job.goal
+    count = re.search(r"\b(\d{1,2})[\s-]*(?:slides?|slayt)", goal, re.I)
+    wanted = max(3, min(20, int(count.group(1)))) if count else 8
+    ctx.plan("Plan and write the slides", "Design them", "Save the PowerPoint")
+    ctx.step(0)
+    try:
+        design = ai.deck_from_topic(ctx.brain, goal, wanted, material=f"for this request: “{goal}”")
+    except ai.DesignAIError as exc:
+        raise JobError(str(exc)) from None
+    ctx.step(0, "done")
+    ctx.job.title = str(design.get("title") or goal)[:80]
+    ctx.step(1, "done", f"{len(design.get('pages') or [])} slides")
+    ctx.step(2)
+    path = model.exports_dir() / f"{kit.slug(ctx.job.title)}_{kit.stamp()}.pptx"
+    try:
+        pptxio.export_pptx(design, path)
+    except ImportError:
+        raise JobError("Slides need python-pptx (pip install python-pptx).") from None
+    ctx.output(path)
+    ctx.step(2, "done")
+    return f"“{ctx.job.title}”: a presentation with {len(design.get('pages') or [])} slides."
+
+
+def run_website(ctx: Context) -> str:
+    from . import buildlive
+
+    ctx.plan("Write the website", "Save it")
+    ctx.step(0)
+    try:
+        folder = buildlive.build(ctx.brain, ctx.job.goal)
+    except buildlive.LiveError as exc:
+        raise JobError(str(exc)) from None
+    ctx.step(0, "done")
+    ctx.output(folder / "index.html")
+    ctx.step(1, "done")
+    return "The website is one file that opens in any browser."
+
+
+def run_project(ctx: Context) -> str:
+    """The coding agent on the project that is open: it shows its plan and waits for a yes."""
+    agent = ctx.manager.project_agent
+    if agent is None:
+        raise JobError("The coding agent isn't available in this window.")
+    ctx.plan("Plan the change and do it when you allow it")
+    ctx.step(0)
+
+    def progress(text="", *_more) -> None:
+        if ctx.job.steps:
+            ctx.job.steps[0].detail = str(text)[:200]
+            ctx.changed()
+
+    report = agent(ctx.job.goal, on_progress=progress, should_continue=lambda: not ctx.job.stop_event.is_set())
+    ctx.step(0, "done")
+    return report
+
+
 RUNNERS = {"folder": run_folder, "inbox": run_inbox, "form": run_form, "research": run_research,
-           "general": run_general, "scratch": run_scratch, "install": run_install, "browse": run_browse}
+           "general": run_general, "scratch": run_scratch, "install": run_install, "browse": run_browse,
+           "slides": run_slides, "website": run_website, "project": run_project}
 
 
 # --- the manager ------------------------------------------------------------------------------
@@ -1049,6 +1127,7 @@ class Manager:
         self._lock = threading.Lock()
         self._loaded = False
         self.brain_factory = None
+        self.project_agent = None          # the window's coding agent (Assistant.run_agent)
 
     def _store(self):
         return kit.Store("cowork_jobs.json", [])
@@ -1098,14 +1177,14 @@ class Manager:
 
         return Brain()
 
-    def start(self, goal: str, kind: str | None = None, wait: bool = False) -> Job:
+    def start(self, goal: str, kind: str | None = None, wait: bool = False, extra: dict | None = None) -> Job:
         self.load()
         goal = (goal or "").strip()
         if not goal:
             raise JobError("Describe the job, e.g. “compare the PDFs in C:\\Offers and make a table”.")
         kind = kind if kind in RUNNERS else detect_kind(goal)
         with self._lock:
-            job = Job(max([j.id for j in self.jobs] or [0]) + 1, goal, kind, title=goal[:80])
+            job = Job(max([j.id for j in self.jobs] or [0]) + 1, goal, kind, title=goal[:80], extra=dict(extra or {}))
             self.jobs.append(job)
         security.audit.record("cowork", f"#{job.id} {kind}", goal[:120])
         thread = threading.Thread(target=self._run, args=(job,), daemon=True, name=f"cowork-{job.id}")

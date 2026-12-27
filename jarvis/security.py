@@ -248,6 +248,9 @@ class Denied(Exception):
 class PermissionBroker:
     def __init__(self) -> None:
         self._asker = None
+        # 15.4.21q2: answers for jobs sent from the phone (jarvis/pclink.py). `remote(request)` is True or
+        # False for those, and None for everything else, which is asked here as always.
+        self.remote = None
         self.enabled = True
         # Set False only by the self-test, which loads addons with no UI.
         self.allow_without_asker = True
@@ -263,6 +266,17 @@ class PermissionBroker:
     def ask(self, capability: Capability, detail: str = "", context: str = "") -> bool:
         """Put one request to the user. Returns True if allowed."""
         request = Request(capability, detail, context)
+
+        # Before `enabled`: switching the questions off is a choice about yourself at this PC, not about
+        # what can be started from somewhere else.
+        if self.remote is not None:
+            try:
+                answer = self.remote(request)
+            except Exception:
+                answer = False
+            if answer is not None:
+                audit.record("permission", request.describe(), "allowed on the phone" if answer else "DENIED (phone)")
+                return bool(answer)
 
         if not self.enabled:
             audit.record("permission", request.describe(), "allowed (checks off)")

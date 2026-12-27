@@ -202,3 +202,26 @@ def test_the_phone_page(app, monkeypatch):
         page.link_var.set(False)
         page.toggle_link()
     assert not phonelink.link.running
+
+
+@pytest.mark.skipif(not _display_available(), reason="no display")
+def test_jobs_from_the_phone_are_switched_on_the_page(app, monkeypatch):
+    from jarvis import pclink
+    from ui import settings
+
+    saved, calls = {}, []
+    monkeypatch.setenv(pclink.SETTING, "off")
+    monkeypatch.setattr(settings, "write_env", saved.update)
+    monkeypatch.setattr(pclink.link, "start", lambda: calls.append("start"))
+    monkeypatch.setattr(pclink.link, "stop", lambda: calls.append("stop"))
+    app._show_tab("phone")
+    app.update()
+    page = app.pages["phone"]
+    assert not page.jobs_var.get() and page.jobs_note.cget("text").startswith("Off.")
+    page.jobs_var.set(True)
+    page.toggle_jobs()
+    assert calls == ["start"] and saved == {pclink.SETTING: "on"} and pclink.enabled()
+    page.jobs_var.set(False)
+    page.toggle_jobs()
+    assert calls == ["start", "stop"] and saved == {pclink.SETTING: "off"} and not pclink.enabled()
+    assert page.jobs_note.cget("text").startswith("Off.")

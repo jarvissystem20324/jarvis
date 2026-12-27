@@ -5,13 +5,14 @@ swap clipboards from the phone's browser), casting to a TV, and smart plugs.
 from __future__ import annotations
 
 import mimetypes
+import os
 import tkinter
 from pathlib import Path
 from tkinter import filedialog
 
 import customtkinter as ctk
 
-from jarvis import dlna, kasa, phonelink
+from jarvis import dlna, kasa, pclink, phonelink
 from jarvis.config import get_setting
 from ui.pages.base import Hub, button, label, open_path, plain
 
@@ -24,6 +25,17 @@ class PhonePage(Hub):
 
     def build_body(self) -> None:
         c = self.colors
+        jobs = self.card("Jobs from your phone", "Send a job from the JARVIS Android app, from anywhere. This PC "
+                         "does it and the result comes back to your phone.", "🖥", span=2)
+        self.jobs_var = tkinter.BooleanVar(value=pclink.enabled())
+        ctk.CTkSwitch(jobs.inner, text="Let my phone send jobs to this PC", variable=self.jobs_var,
+                      command=self.toggle_jobs).pack(anchor="w")
+        self.jobs_note = label(jobs.inner, "", size=12, wrap=760)
+        self.jobs_note.pack(anchor="w", pady=(8, 0))
+        label(jobs.inner, "Use the same JARVIS account on both. JARVIS must be open here. Before a job reads your "
+                          "files or email, uses the screen or installs anything, your phone asks you: Allow or "
+                          "Deny. Everything sent is encrypted, and anything older than a day is deleted.",
+              size=11, muted=True, wrap=760).pack(anchor="w", pady=(6, 0))
         link = self.card("Phone link", "Your phone must be on the same Wi-Fi. Nothing to install — it's a page in "
                                        "the phone's browser.", "📱", span=2)
         body = plain(link.inner)
@@ -86,6 +98,27 @@ class PhonePage(Hub):
         self.show_link()
         self.refresh()
 
+    # --- jobs from the phone (15.4.21q2) -------------------------------------------------------------
+    def toggle_jobs(self) -> None:
+        from ui.settings import write_env
+
+        on = bool(self.jobs_var.get())
+        write_env({pclink.SETTING: "on" if on else "off"})
+        os.environ[pclink.SETTING] = "on" if on else "off"
+        if on:
+            pclink.link.start()
+        else:
+            pclink.link.stop()
+        self.show_jobs()
+
+    def show_jobs(self) -> None:
+        on = bool(self.jobs_var.get())
+        text = (pclink.link.note or "Connecting…") if on else "Off. Nothing can be sent to this PC."
+        doing = next((j for j in pclink.link.jobs if j.job is not None and not j.finished), None)
+        if on and doing is not None:
+            text += f"\nDoing now: {doing.goal[:100]}"
+        self.jobs_note.configure(text=text)
+
     # --- the link ----------------------------------------------------------------------------------
     def toggle_link(self) -> None:
         if self.link_var.get():
@@ -128,6 +161,7 @@ class PhonePage(Hub):
         write_env({"JARVIS_PHONE_LINK": "on" if self.auto.get() else "off"})
 
     def refresh(self) -> None:
+        self.show_jobs()
         for child in self.received.winfo_children():
             child.destroy()
         rows = phonelink.link.received[:8]

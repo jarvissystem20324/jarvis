@@ -158,6 +158,12 @@ class JarvisApp(EightUI, TenUI, ctk.CTk):
         self._show_tab("chat")
         # Cowork jobs report from their own threads; every update comes back here.
         cowork.manager.subscribe(lambda job: safe_after(self, lambda j=job: self._cowork_update(j)))
+        # 15.4.21q2: jobs sent from the phone, when it is switched on (Phone page).
+        from jarvis import pclink
+
+        cowork.manager.project_agent = self.jarvis.run_agent
+        security.permissions.remote = pclink.link.ask
+        pclink.link.start()
         artifacts.on_added = lambda made: safe_after(self, lambda: self._artifacts_ready(made))
         self.protocol("WM_DELETE_WINDOW", self._on_close)
         # 14.4: minimize to the system tray.

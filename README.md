@@ -32,6 +32,8 @@ JARVIS chats, talks, codes, designs and looks after your PC, in one app. Ask in 
 | **Help you study** | Quizzes, flashcards, lecture notes and YouTube summaries |
 | **Work with documents** | Write Word files and PDFs, and get exact answers from spreadsheets |
 | **Do bigger jobs** | Cowork plans a job, such as comparing a folder of PDFs, and does it in the background |
+| **Work from your phone** | Send a job from the Android app. Your PC does it, and the result comes back to your phone |
+| **Keep it all together** | Artifacts lists every document, deck, page and picture JARVIS makes, on one page |
 | **Listen and talk** | Natural voices, live translation, and dictation into any app |
 
 There are 479 commands, and you don't need to remember any of them. Each one has its own tile on the Tools page.

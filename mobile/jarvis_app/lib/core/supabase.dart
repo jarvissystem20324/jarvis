@@ -109,6 +109,19 @@ class Supabase {
     return [for (final r in out) Map<String, dynamic>.from(r)];
   }
 
+  // 15.4.21q2: jobs for the PC (supabase/pclink.sql). Rows are encrypted like vault_items.
+  Future<List<Map<String, dynamic>>> linkPull(List<String> parts, {String job = ''}) async {
+    var query = '/rest/v1/pc_link?select=*,age_seconds&order=updated_at.desc&part=in.(${parts.join(',')})';
+    if (job.isNotEmpty) query += '&job_id=eq.${Uri.encodeComponent(job)}';
+    final rows = await _call('GET', query, seconds: 40) as List? ?? [];
+    return [for (final r in rows) Map<String, dynamic>.from(r)];
+  }
+
+  Future<void> linkPush(Map<String, dynamic> row) =>
+      _call('POST', '/rest/v1/pc_link', body: row, prefer: 'resolution=merge-duplicates');
+
+  Future<void> linkDelete(String job) => _call('DELETE', '/rest/v1/pc_link?job_id=eq.${Uri.encodeComponent(job)}');
+
   /// Copy this account onto this server from the other one (supabase/functions/mirror).
   Future<void> mirror(String tokenElsewhere, String secret) async {
     final saved = token;

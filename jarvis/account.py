@@ -31,6 +31,7 @@ import json
 import os
 import re
 import secrets
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -261,6 +262,18 @@ class Supabase:
         return self._call("POST", "/rest/v1/vault_items", rows,
                           prefer="resolution=merge-duplicates,return=representation") or []
 
+    # 15.4.21q2: jobs from the phone (supabase/pclink.sql). Rows are encrypted like vault_items.
+    def link_pull(self, parts: tuple[str, ...]) -> list[dict]:
+        return self._call("GET", "/rest/v1/pc_link?select=*,age_seconds&order=updated_at.asc&part=in.("
+                          + ",".join(parts) + ")", timeout=15) or []
+
+    def link_push(self, rows: list[dict]) -> None:
+        self._call("POST", "/rest/v1/pc_link", rows, prefer="resolution=merge-duplicates", timeout=60)
+
+    def link_delete(self, job_id: str, part: str) -> None:
+        self._call("DELETE", f"/rest/v1/pc_link?job_id=eq.{urllib.request.quote(job_id)}"
+                             f"&part=eq.{urllib.request.quote(part)}", timeout=15)
+
 
 # The JARVIS account servers. Both values are public by design (they are in
 # every copy of the app); row-level security on the server is what keeps each
@@ -317,6 +330,9 @@ def _failover(method):
     return wrapper
 
 
+# One thing at a time uses the saved sign-in: a sync, or the link to the phone. Two at once could
+# each renew it, and the one that saved last would keep a sign-in the server had already replaced.
+SESSION_LOCK = threading.RLock()
 DOWN_SKIP_SECONDS = 300      # a server that just failed isn't asked again for 5 minutes by background sync
 
 
@@ -707,6 +723,10 @@ class Account:
     def sync(self, local: "LocalData") -> dict:
         """Pull what changed elsewhere, then push what changed here. Newest wins.
         15.1.1: on both servers, so whichever one the next device reaches has everything."""
+        with SESSION_LOCK:
+            return self._sync(local)
+
+    def _sync(self, local: "LocalData") -> dict:
         result = self._sync_active(local)
         self.ensure_mirror()
         other = (self.state.get("mirror") or {}).get("server", "")
@@ -726,6 +746,38 @@ class Account:
                     self.switch_server()          # back to the server we were on
                 self._save()
         return result
+
+    # --- jobs from the phone (jarvis/pclink.py) ------------------------------------------------
+
+    @_failover
+    def link_push(self, rows: list[tuple[str, str, object]]) -> None:
+        """(job id, part, payload) rows, each encrypted and bound to its job and part."""
+        self.ensure_fresh()
+        key, out = unb64(self.state["data_key"]), []
+        for job_id, part, payload in rows:
+            ciphertext, nonce = seal_item(key, f"pc-{part}", job_id, payload)
+            out.append({"user_id": self.state["user_id"], "job_id": job_id, "part": part,
+                        "ciphertext": ciphertext, "nonce": nonce})
+        self._api().link_push(out)
+
+    @_failover
+    def link_pull(self, parts: tuple[str, ...]) -> list[dict]:
+        """{'job_id', 'part', 'age', 'payload'}; payload is None when it wasn't written with this account's key."""
+        self.ensure_fresh()
+        key, out = unb64(self.state["data_key"]), []
+        for row in self._api().link_pull(parts):
+            try:
+                payload = open_item(key, f"pc-{row['part']}", row["job_id"], row["ciphertext"], row["nonce"])
+            except Exception:
+                payload = None
+            out.append({"job_id": row["job_id"], "part": row["part"], "age": row.get("age_seconds") or 0,
+                        "payload": payload})
+        return out
+
+    @_failover
+    def link_delete(self, job_id: str, part: str) -> None:
+        self.ensure_fresh()
+        self._api().link_delete(job_id, part)
 
     @_failover
     def _sync_active(self, local: "LocalData") -> dict:

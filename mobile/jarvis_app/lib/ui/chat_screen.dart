@@ -10,6 +10,7 @@ import '../core/ai.dart';
 import '../core/store.dart';
 import '../core/updates.dart';
 import 'images_screen.dart';
+import 'pc_screen.dart';
 import 'settings_screen.dart';
 import 'theme.dart';
 import 'update_prompt.dart';
@@ -49,6 +50,11 @@ class _ChatScreenState extends State<ChatScreen> {
 
   Future<void> _openImages([String prompt = '']) async {
     await Navigator.push(context, MaterialPageRoute(builder: (_) => ImagesScreen(prompt: prompt)));
+  }
+
+  Future<void> _openPc([String goal = '']) async {
+    final sent = await Navigator.push<bool>(context, MaterialPageRoute(builder: (_) => PcScreen(goal: goal)));
+    if (sent == true && _input.text.trim() == goal) _input.clear();
   }
 
   Future<void> _loadChats() async {
@@ -186,6 +192,14 @@ class _ChatScreenState extends State<ChatScreen> {
                   _openImages();
                 },
               ),
+              ListTile(
+                leading: const Icon(Icons.computer, color: accent),
+                title: const Text('Do it on my PC'),
+                onTap: () {
+                  Navigator.pop(context);
+                  _openPc();
+                },
+              ),
               const Divider(color: accentDim),
               Expanded(
                 child: ListView(children: [
@@ -229,6 +243,11 @@ class _ChatScreenState extends State<ChatScreen> {
             Padding(
               padding: const EdgeInsets.fromLTRB(12, 4, 12, 12),
               child: Row(children: [
+                IconButton(
+                  tooltip: 'Do it on my PC',
+                  icon: const Icon(Icons.computer, color: accent),
+                  onPressed: () => _openPc(_input.text.trim()),
+                ),
                 Expanded(
                   child: TextField(
                     controller: _input,

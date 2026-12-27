@@ -21,6 +21,15 @@ from jarvis.design import model, templates
 pytestmark = pytest.mark.skipif(not _display_available(), reason="no display")
 
 
+@pytest.fixture(autouse=True)
+def been_here_before(base):
+    """Not a first start: with no API keys that opens Settings after 0.9 s,
+    which takes the keyboard in the middle of a test on a slow machine."""
+    from jarvis.config import get_data_dir
+
+    (get_data_dir() / ".welcomed").write_text("test", encoding="utf-8")
+
+
 @pytest.fixture
 def page(app, monkeypatch):
     opened = []
@@ -183,6 +192,19 @@ def test_keyboard_shortcuts(page):
     assert page.selected_id is None
     for sequence in ("<Control-Key-s>", "<Control-Key-l>", "<Key-F2>", "<Key-Prior>", "<Control-Key-0>"):
         assert page.canvas.bind(sequence), sequence
+
+
+@pytest.fixture
+def no_keys(monkeypatch):
+    """Like GitHub's machines: this PC's own keys would hide the problem."""
+    from jarvis import providers
+
+    monkeypatch.setattr(providers, "chat_chain", lambda: [])
+
+
+def test_settings_does_not_open_in_the_middle_of_a_design_test(no_keys, page, app):
+    settle(app, 1300)
+    assert getattr(app, "_settings_window", None) is None
 
 
 def test_double_click_edits_text_in_place(page):

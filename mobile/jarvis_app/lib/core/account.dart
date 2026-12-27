@@ -28,6 +28,9 @@ void checkPassword(String password) {
   }
 }
 
+/// The PC says it is on every 20 seconds; after this long without a word it counts as off.
+const pcGoneSeconds = 60;
+
 class Account {
   /// [apis]: one Supabase per server name, main server first.
   Account(this.apis, this.state);
@@ -283,7 +286,80 @@ class Account {
 
   /// Pull what changed elsewhere, push what changed here. Newest wins.
   /// On both servers, so whichever one the next device reaches has everything.
-  Future<(int, int)> sync() async {
+  Future<(int, int)> sync() => _alone(_syncBoth);
+
+  // A sync and the PC screen both use the saved sign-in: one at a time, or the one that saves last
+  // would keep a sign-in the server has already replaced.
+  static Future<void> _last = Future.value();
+  static Future<T> _alone<T>(Future<T> Function() work) {
+    final result = _last.then((_) => work());
+    _last = result.then((_) {}, onError: (_) {});
+    return result;
+  }
+
+  // --- jobs for the PC (core/pclink.dart) ---------------------------------------------------------
+
+  Future<T> _link<T>(Future<T> Function() work) => _alone(() async {
+        final saved = await Store.readJson('account'); // a sync may have renewed the sign-in since we loaded
+        if (saved['data_key'] == state['data_key'] && saved['data_key'] != null) state = saved;
+        if (!signedIn) throw AccountError('Sign in to your JARVIS account first.');
+        return _failover(() async {
+          await _fresh();
+          return work();
+        });
+      });
+
+  Future<void> linkPush(String job, String part, Object payload) => _link(() async {
+        final (ciphertext, nonce) = await sealItem(unb64(state['data_key']), 'pc-$part', job, payload);
+        await api.linkPush({'user_id': state['user_id'], 'job_id': job, 'part': part, 'ciphertext': ciphertext,
+                            'nonce': nonce});
+      });
+
+  /// {job, part, age, payload}, newest first. Rows not written with this account's key are left out.
+  Future<List<Map<String, dynamic>>> linkPull(List<String> parts, {String job = ''}) =>
+      _link(() => _linkRows(parts, job));
+
+  Future<List<Map<String, dynamic>>> _linkRows(List<String> parts, String job) async {
+    final key = unb64(state['data_key']);
+    final out = <Map<String, dynamic>>[];
+    for (final row in await api.linkPull(parts, job: job)) {
+      try {
+        final payload = await openItem(key, 'pc-${row['part']}', '${row['job_id']}', row['ciphertext'], row['nonce']);
+        out.add({'job': '${row['job_id']}', 'part': '${row['part']}', 'age': (row['age_seconds'] ?? 0) as num,
+                 'payload': Map<String, dynamic>.from(payload as Map)});
+      } catch (_) {/* not ours to read */}
+    }
+    return out;
+  }
+
+  Future<void> linkDelete(String job) => _link(() => api.linkDelete(job));
+
+  /// The name of the PC that is on right now, or null. The PC may be on the other server: look there too, and
+  /// stay on the one where it is.
+  Future<String?> findPc() => _link(() async {
+        final here = await _pcHere();
+        if (here != null || !backupReady) return here;
+        if (!switchServer()) return null;
+        String? there;
+        try {
+          await _fresh();
+          there = await _pcHere();
+        } on AccountError {
+          there = null;
+        }
+        if (there == null) switchServer();
+        await _save();
+        return there;
+      });
+
+  Future<String?> _pcHere() async {
+    for (final row in await _linkRows(['here'], 'pc')) {
+      if ((row['age'] as num) <= pcGoneSeconds) return '${(row['payload'] as Map)['name'] ?? 'Your PC'}';
+    }
+    return null;
+  }
+
+  Future<(int, int)> _syncBoth() async {
     final result = await _failover(_syncOne);
     await _ensureMirror();
     final otherName = '${(state['mirror'] as Map?)?['server'] ?? ''}';
