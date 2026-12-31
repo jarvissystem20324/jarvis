@@ -260,6 +260,14 @@ class Supabase:
             query += "&updated_at=gt." + urllib.request.quote(since)
         return self._call("GET", query) or []
 
+    def push_deleted(self, user_id: str, kind: str, item_id: str) -> list[dict]:
+        """Delete an item's copy and leave an empty marker, so the other devices delete theirs.
+        Two steps on purpose: only a new row gets a new updated_at, and devices pull by updated_at."""
+        self._call("DELETE", f"/rest/v1/vault_items?user_id=eq.{user_id}&kind=eq.{kind}&item_id=eq."
+                             + urllib.request.quote(item_id, safe=""))
+        return self.push([{"user_id": user_id, "kind": kind, "item_id": item_id, "ciphertext": "", "nonce": "",
+                           "deleted": True}])
+
     def push(self, rows: list[dict]) -> list[dict]:
         if not rows:
             return []
@@ -868,7 +876,10 @@ class Account:
         key = unb64(self.state["data_key"])
         hashes = self.state.setdefault("hashes", {})
         pulled = pushed = 0
-        for row in self._api().pull(self.state.get("last_pull", "")):
+        incoming = self._api().pull(self.state.get("last_pull", ""))
+        gone = local.deleted()
+        here = {f"{k}:{i}": _digest(p) for k, i, p in local.items()} if any(r.get("deleted") for r in incoming) else {}
+        for row in incoming:
             slot = f"{row['kind']}:{row['item_id']}"
             try:
                 payload = None if row.get("deleted") else open_item(key, row["kind"], row["item_id"],
@@ -877,29 +888,58 @@ class Account:
                 continue                              # not ours to read (corrupt or a different key)
             if row["kind"] == "keys" and payload is not None:
                 payload = local.merge_keys(payload)
-            local.write(row["kind"], row["item_id"], payload)
-            hashes[slot] = _digest(payload)
+            digest = _digest(payload)
+            if payload is None:
+                # Deleted on another device. A chat changed here since the last sync stays, and goes back up.
+                if slot not in here or here[slot] == hashes.get(slot):
+                    local.delete(row["kind"], row["item_id"], row.get("updated_at", ""))
+            elif not (row["kind"] == "chat" and row["item_id"] in gone
+                      and _stays_deleted(gone[row["item_id"]], payload, digest, hashes.get(slot),
+                                         row.get("updated_at", ""))):
+                local.write(row["kind"], row["item_id"], payload)
+            hashes[slot] = digest
             self.state["last_pull"] = max(self.state.get("last_pull", ""), row.get("updated_at", ""))
             pulled += 1
-        rows = []
+        rows, sent, present = [], {}, set()
         for kind, item_id, payload in local.items():
             slot = f"{kind}:{item_id}"
             digest = _digest(payload)
+            present.add(slot)
             if hashes.get(slot) == digest:
                 continue
             ciphertext, nonce = seal_item(key, kind, item_id, payload)
             rows.append({"user_id": self.state["user_id"], "kind": kind, "item_id": item_id,
                          "ciphertext": ciphertext, "nonce": nonce, "deleted": False})
-            hashes[slot] = digest
+            sent[slot] = digest
         for row in self._api().push(rows):
             self.state["last_pull"] = max(self.state.get("last_pull", ""), row.get("updated_at", ""))
+        hashes.update(sent)                           # only now: a push that failed must be tried again
         pushed = len(rows)
+        nothing = _digest(None)
+        for item_id in local.deleted():               # read again: this includes what another device deleted
+            slot = f"chat:{item_id}"
+            if slot in present or hashes.get(slot, nothing) == nothing:
+                continue                              # it's back on this device, or this server has no copy
+            for row in self._api().push_deleted(self.state["user_id"], "chat", item_id):
+                self.state["last_pull"] = max(self.state.get("last_pull", ""), row.get("updated_at", ""))
+            hashes[slot] = nothing
+            pushed += 1
         self._save()
         return {"pulled": pulled, "pushed": pushed}
 
 
 def _digest(payload) -> str:
     return hashlib.sha256(json.dumps(payload, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+
+
+def _stays_deleted(note: dict, payload, digest: str, synced: str | None, updated_at: str) -> bool:
+    """Is this server copy the chat that was deleted, and not one somebody continued on another device since?"""
+    if digest in (note.get("digest"), synced):
+        return True
+    if note.get("at") and updated_at and updated_at <= note["at"]:
+        return True
+    saved = str(payload.get("saved") or "") if isinstance(payload, dict) else ""
+    return bool(note.get("saved")) and saved <= note["saved"]
 
 
 def check_password(password: str) -> None:
@@ -949,15 +989,23 @@ class LocalData:
                 merged[name] = mine
         return merged
 
+    def deleted(self) -> dict[str, dict]:
+        """Chats deleted on this device, or on another one that told us: {item id: note}."""
+        from . import history
+
+        return history.deleted_chats()
+
+    def delete(self, kind: str, item_id: str, at: str) -> None:
+        from . import history
+
+        if kind == "chat" and re.fullmatch(r"[\w\-]{1,120}", item_id):
+            history.removed_elsewhere(item_id, at)
+
     def write(self, kind: str, item_id: str, payload) -> None:
         from . import history, vault
 
         if kind == "chat" and re.fullmatch(r"[\w\-]{1,120}", item_id):
-            path = history._chats_dir() / f"{item_id}.json"
-            if payload is None:
-                path.unlink(missing_ok=True)
-            else:
-                vault.write_json(path, payload)
+            vault.write_json(history._chats_dir() / f"{item_id}.json", payload)
         elif kind == "keys" and isinstance(payload, dict):
             allowed = set(self.key_names())
             updates = {k: str(v) for k, v in payload.items() if k in allowed and str(v).strip()}

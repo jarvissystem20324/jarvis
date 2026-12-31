@@ -28,6 +28,11 @@ MAX_SAVED_MESSAGES = 60
 CHATS_DIR = "chats"
 CURRENT_FILE = "current.txt"
 DEFAULT_CHAT = "main"
+# 16.0.3: chats deleted on purpose, so the next sync deletes their copies too. Outside chats/, or it would look like one.
+DELETED_FILE = "deleted-chats.json"
+MAX_DELETED = 1000
+# Chats another device deleted while they were open here: {slug: messages}. Closing the window must not bring them back.
+_REMOVED: dict[str, list] = {}
 
 
 def _chats_dir() -> Path:
@@ -83,6 +88,54 @@ def _path(name: str | None = None) -> Path:
     return target
 
 
+def deleted_chats() -> dict[str, dict]:
+    """{slug: {"digest", "saved", "at"}} for every chat deleted on purpose. Never guessed from a missing file:
+    a lost data folder must not empty the account."""
+    try:
+        data = vault.read_json(get_data_dir() / DELETED_FILE)
+    except (OSError, ValueError):
+        return {}
+    return {k: v for k, v in data.items() if isinstance(v, dict)} if isinstance(data, dict) else {}
+
+
+def _note_deleted(slug: str, payload, at: str = "") -> None:
+    """Remember a deletion. `at`: the server's time for it, when another device deleted the chat."""
+    from .account import _digest
+
+    notes = deleted_chats()
+    note = notes.pop(slug, None) or {}         # back to the end: the oldest are dropped first
+    if payload is not None:
+        note["digest"] = _digest(payload)
+        note["saved"] = str(payload.get("saved") or "") if isinstance(payload, dict) else ""
+    note["at"] = max(at, str(note.get("at") or ""))
+    notes[slug] = note
+    try:
+        vault.write_json(get_data_dir() / DELETED_FILE, dict(list(notes.items())[-MAX_DELETED:]))
+    except (OSError, TypeError, ValueError):
+        pass
+
+
+def _remove(path: Path, at: str = "") -> None:
+    """Delete a chat's file and remember it. Raises OSError when the file can't be deleted."""
+    try:
+        payload = vault.read_json(path)
+    except (OSError, ValueError):
+        payload = None
+    path.unlink(missing_ok=True)
+    _note_deleted(path.stem, payload, at)
+
+
+def removed_elsewhere(slug: str, at: str) -> None:
+    """Another device deleted this chat."""
+    path = _chats_dir() / f"{slug}.json"
+    try:
+        data = vault.read_json(path)
+        _REMOVED[slug] = data.get("messages") if isinstance(data, dict) else None
+    except (OSError, ValueError):
+        pass
+    _remove(path, at)
+
+
 def list_chats() -> list[dict]:
     """Every saved conversation, newest first."""
     _path()  # triggers the one-time migration
@@ -121,7 +174,7 @@ def rename_chat(old: str, new: str) -> str:
                 data["name"] = new
                 vault.write_json(target, data)
                 if target != source:
-                    source.unlink()
+                    _remove(source)            # the copy under the old name goes from the account too
         except (OSError, ValueError) as exc:
             return f"Could not rename it: {exc}"
     if current_name() == old:
@@ -147,10 +200,18 @@ def delete_chat(name: str) -> bool:
     if not path.exists():
         return False
     try:
-        path.unlink()
+        _remove(path)
     except OSError:
         return False
     return True
+
+
+def _same_chat(path: Path, payload: dict) -> bool:
+    try:
+        old = vault.read_json(path)
+    except (OSError, ValueError):
+        return False
+    return isinstance(old, dict) and {**old, "saved": ""} == {**payload, "saved": ""}
 
 
 def save(messages: list[dict], mode: str = "", code_mode: bool = False,
@@ -168,8 +229,15 @@ def save(messages: list[dict], mode: str = "", code_mode: bool = False,
             "instructions": instructions,
             "messages": messages[-MAX_SAVED_MESSAGES:],
         }
+        path = _path(name)
+        if path.stem in _REMOVED:
+            if _REMOVED[path.stem] == payload["messages"]:
+                return                          # deleted on another device, and nothing new was said here
+            del _REMOVED[path.stem]
+        if _same_chat(path, payload):
+            return                              # only the time would change; that isn't an edit
         # Sealed with the Windows login when encryption is on (the default).
-        vault.write_json(_path(name), payload)
+        vault.write_json(path, payload)
     except (OSError, TypeError, ValueError):
         pass
 
@@ -256,8 +324,10 @@ def search_all(needle: str, limit: int = 30) -> list[tuple[str, str, str]]:
 
 
 def clear(name: str | None = None) -> None:
+    path = _path(name)
     try:
-        _path(name).unlink(missing_ok=True)
+        if path.exists():
+            _remove(path)
     except OSError:
         pass
 

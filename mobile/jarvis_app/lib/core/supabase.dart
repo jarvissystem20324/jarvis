@@ -109,6 +109,13 @@ class Supabase {
     return [for (final r in out) Map<String, dynamic>.from(r)];
   }
 
+  /// Delete an item's copy and leave an empty marker, so the other devices delete theirs. Two steps on
+  /// purpose: only a new row gets a new updated_at, and devices pull by updated_at.
+  Future<List<Map<String, dynamic>>> pushDeleted(String userId, String kind, String itemId) async {
+    await _call('DELETE', '/rest/v1/vault_items?user_id=eq.$userId&kind=eq.$kind&item_id=eq.${Uri.encodeComponent(itemId)}');
+    return push([{'user_id': userId, 'kind': kind, 'item_id': itemId, 'ciphertext': '', 'nonce': '', 'deleted': true}]);
+  }
+
   // 15.4.21q2: jobs for the PC (supabase/pclink.sql). Rows are encrypted like vault_items.
   Future<List<Map<String, dynamic>>> linkPull(List<String> parts, {String job = ''}) async {
     var query = '/rest/v1/pc_link?select=*,age_seconds&order=updated_at.desc&part=in.(${parts.join(',')})';

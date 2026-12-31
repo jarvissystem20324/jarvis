@@ -92,6 +92,11 @@ class FakeSupabase:
         return sorted((dict(r) for r in self.items.values() if r["updated_at"] > since),
                       key=lambda r: r["updated_at"])
 
+    def push_deleted(self, user_id, kind, item_id):
+        self.items.pop((user_id, kind, item_id), None)
+        return self.push([{"user_id": user_id, "kind": kind, "item_id": item_id, "ciphertext": "", "nonce": "",
+                           "deleted": True}])
+
     def push(self, rows):
         out = []
         for row in rows:
@@ -114,6 +119,12 @@ class FakeLocal:
 
     def merge_keys(self, remote):
         return {**remote, **self.keys}
+
+    def deleted(self):
+        return {}
+
+    def delete(self, kind, item_id, at):
+        self.chats.pop(item_id, None)
 
     def write(self, kind, item_id, payload):
         if kind == "chat":

@@ -86,6 +86,34 @@ class _ChatScreenState extends State<ChatScreen> {
     _toBottom();
   }
 
+  Future<void> _delete(Map<String, dynamic> chat) async {
+    final id = '${chat['_id']}';
+    if (_busy && id == _chatId) return; // its answer is still on the way and would save it again
+    final signedIn = (await Account.load()).signedIn;
+    if (!mounted) return;
+    final sure = await showDialog<bool>(
+      context: context,
+      builder: (dialog) => AlertDialog(
+        title: const Text('Delete this chat?'),
+        content: Text('"${chat['name'] ?? id}"\n\n'
+            "${signedIn ? "It's also deleted from your JARVIS account and your other devices. " : ''}"
+            "This can't be undone."),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(dialog, false), child: const Text('Cancel')),
+          TextButton(
+            onPressed: () => Navigator.pop(dialog, true),
+            child: const Text('Delete', style: TextStyle(color: Colors.redAccent)),
+          ),
+        ],
+      ),
+    );
+    if (sure != true) return;
+    await Store.deleteChat(id);
+    if (mounted && id == _chatId) _newChat();
+    await _loadChats();
+    unawaited(_autoSync());
+  }
+
   void _newChat() {
     setState(() {
       _chatId = 'phone-${DateTime.now().millisecondsSinceEpoch}';
@@ -207,6 +235,11 @@ class _ChatScreenState extends State<ChatScreen> {
                     ListTile(
                       title: Text('${chat['name'] ?? chat['_id']}', maxLines: 1, overflow: TextOverflow.ellipsis),
                       selected: chat['_id'] == _chatId,
+                      trailing: IconButton(
+                        tooltip: 'Delete chat',
+                        icon: const Icon(Icons.delete_outline, size: 20, color: muted),
+                        onPressed: () => _delete(chat),
+                      ),
                       onTap: () => _open(chat),
                     ),
                 ]),

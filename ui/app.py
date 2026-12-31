@@ -759,11 +759,20 @@ class JarvisApp(EightUI, TenUI, ctk.CTk):
     def _delete_chat(self, name: str) -> None:
         from tkinter import messagebox
 
-        if not messagebox.askyesno("Delete conversation", f"Delete '{name}'? This cannot be undone.",
+        from jarvis import account
+
+        try:
+            synced = account.Account().signed_in
+        except Exception:
+            synced = False
+        also = " It's also deleted from your JARVIS account and your other devices." if synced else ""
+        if not messagebox.askyesno("Delete conversation", f"Delete '{name}'?{also} This cannot be undone.",
                                    parent=self):
             return
         self._quick(self.jarvis.chats(f"delete {name}"))
         self._refresh_chat_list()
+        if synced:
+            self._sync_quietly()                 # now, not at the next 10-minute round
 
     def _render_conversation(self) -> None:
         """Show the conversation that is now current, from its saved turns."""
@@ -3321,14 +3330,17 @@ class JarvisApp(EightUI, TenUI, ctk.CTk):
         threading.Thread(target=work, daemon=True).start()
 
     def _auto_sync(self) -> None:
-        """Sync quietly when signed in: a few seconds after start, then every 10 minutes.
-        Never a dialog: a failure only shows on the status line, and the next round tries again."""
-        from jarvis import account
-
+        """Sync quietly when signed in: a few seconds after start, then every 10 minutes."""
         try:
             self.after(self.AUTO_SYNC_EVERY_MS, self._auto_sync)
         except tkinter.TclError:
             return
+        self._sync_quietly()
+
+    def _sync_quietly(self) -> None:
+        """Never a dialog: a failure only shows on the status line, and the next round tries again."""
+        from jarvis import account
+
         try:
             acct = account.Account()
         except Exception:

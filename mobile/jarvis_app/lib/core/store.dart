@@ -8,6 +8,8 @@ import 'dart:io';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:path_provider/path_provider.dart';
 
+import 'crypto.dart' show digest;
+
 const _secure = FlutterSecureStorage(aOptions: AndroidOptions(encryptedSharedPreferences: true));
 
 const keyNames = [
@@ -63,13 +65,45 @@ class Store {
   }
 
   static Future<void> writeChat(String id, Map<String, dynamic>? data) async {
-    if (!RegExp(r'^[\w\-]{1,120}$').hasMatch(id)) return;
+    if (data == null) return deleteChat(id);
+    if (!_goodId(id)) return;
     final file = File('${(await _chatsDir()).path}/$id.json');
-    if (data == null) {
-      if (await file.exists()) await file.delete();
-      return;
-    }
     final clean = Map<String, dynamic>.from(data)..remove('_id');
     await file.writeAsString(jsonEncode(clean));
+  }
+
+  // Letters of every language: a chat called "Gezi planı" on the PC is "gezi-planı" here.
+  static bool _goodId(String id) => RegExp(r'^[\p{L}\p{N}_\-]{1,120}$', unicode: true).hasMatch(id);
+
+  // 16.0.3: chats deleted on purpose, so the next sync deletes their copies too. Never guessed from a missing file.
+  static Future<File> _deletedFile() async =>
+      File('${(await getApplicationSupportDirectory()).path}/deleted-chats.json');
+
+  /// {chat id: {digest, saved, at}}
+  static Future<Map<String, Map<String, dynamic>>> deletedChats() async {
+    try {
+      final data = Map<String, dynamic>.from(jsonDecode(await (await _deletedFile()).readAsString()));
+      return {for (final e in data.entries) if (e.value is Map) e.key: Map<String, dynamic>.from(e.value)};
+    } catch (_) {
+      return {};
+    }
+  }
+
+  /// Delete a chat and remember it. [at]: the server's time for it, when another device deleted the chat.
+  static Future<void> deleteChat(String id, {String at = ''}) async {
+    if (!_goodId(id)) return;
+    final file = File('${(await _chatsDir()).path}/$id.json');
+    final notes = await deletedChats();
+    final note = notes.remove(id) ?? <String, dynamic>{};
+    try {
+      final chat = Map<String, dynamic>.from(jsonDecode(await file.readAsString()));
+      note['digest'] = await digest(chat);
+      note['saved'] = '${chat['saved'] ?? ''}';
+    } catch (_) {/* no file here, or an unreadable one: the server's time is enough */}
+    if (at.compareTo('${note['at'] ?? ''}') > 0) note['at'] = at;
+    notes[id] = note;
+    final keep = notes.entries.skip(notes.length > 1000 ? notes.length - 1000 : 0);
+    await (await _deletedFile()).writeAsString(jsonEncode(Map.fromEntries(keep)));
+    if (await file.exists()) await file.delete();
   }
 }
