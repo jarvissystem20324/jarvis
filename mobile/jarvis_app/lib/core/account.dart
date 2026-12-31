@@ -8,6 +8,8 @@
 
 import 'dart:async';
 
+import 'package:flutter/foundation.dart' show visibleForTesting;
+
 import 'crypto.dart';
 import 'store.dart';
 import 'supabase.dart';
@@ -30,6 +32,11 @@ void checkPassword(String password) {
 
 /// The PC says it is on every 20 seconds; after this long without a word it counts as off.
 const pcGoneSeconds = 60;
+
+const deleteNotNow = "Nothing was deleted: your account is on two JARVIS servers and one of them isn't answering. "
+    'Try again in a few minutes.';
+const deleteUnfinished = 'Your account is only partly deleted: one JARVIS server stopped answering. '
+    'Delete it again in a few minutes to finish.';
 
 class Account {
   /// [apis]: one Supabase per server name, main server first.
@@ -100,7 +107,15 @@ class Account {
     throw ServerDown('No JARVIS account server is answering right now. Check your internet, or try again in a few minutes.');
   }
 
-  Future<void> _save() => Store.writeJson('account', state);
+  // User ids deleted while the app is open: a sync that was already waiting must not write that sign-in back.
+  static final _deleted = <String>{};
+  @visibleForTesting
+  static void forgetDeleted() => _deleted.clear();
+
+  Future<void> _save() {
+    if (_deleted.contains(state['user_id'])) state = {};
+    return Store.writeJson('account', state);
+  }
 
   void _session(Map<String, dynamic> session) {
     final user = Map<String, dynamic>.from(session['user'] ?? {});
@@ -270,6 +285,78 @@ class Account {
   Future<void> signOut() async {
     state = {};
     await _save();
+  }
+
+  /// Delete this account on every JARVIS server, for good, then forget it here. Chats and keys on the phone
+  /// stay, as after signing out. Nothing is deleted unless every server answers.
+  Future<void> deleteAccount(String password) => _alone(() async {
+        if (!signedIn) throw AccountError('Sign in first.');
+        final mail = email, current = serverName, secret = (await derive(email, password)).auth;
+        final sessions = <String, Map<String, dynamic>>{};
+        try {
+          sessions[current] = await apis[current]!.signIn(mail, secret);
+        } on ServerDown {
+          throw AccountError(deleteNotNow);
+        } on AccountError catch (e) {
+          if (e.message.contains('400')) throw AccountError('Wrong password. Nothing was deleted.');
+          rethrow;
+        }
+        final others = [for (final n in _names) if (n != current) n];
+        for (final name in others) {
+          sessions[name] = await _sessionForDelete(apis[name]!, mail, secret, '${sessions[current]!['access_token']}');
+        }
+        // The server this phone is on goes last: if something stops halfway, the password still works
+        // here and deleting again finishes the job.
+        var some = false;
+        for (final name in [...others, current]) {
+          final server = apis[name]!..token = '${sessions[name]!['access_token'] ?? ''}';
+          try {
+            await server.deleteAccount();
+          } on AccountError catch (e) {
+            if (!await _gone(server, mail, secret)) {
+              if (some) throw AccountError(deleteUnfinished);
+              if (e is ServerDown) throw AccountError(deleteNotNow);
+              rethrow;
+            }
+          }
+          some = true;
+        }
+        for (final s in sessions.values) {
+          final id = '${(s['user'] as Map?)?['id'] ?? ''}';
+          if (id.isNotEmpty) _deleted.add(id);
+        }
+        state = {};
+        await _save();
+      });
+
+  /// A fresh sign-in on the other server. If the account isn't there, or still has an older password, the
+  /// mirror first copies the account over: a copy left behind would be worse than one deleted twice.
+  static Future<Map<String, dynamic>> _sessionForDelete(Supabase server, String mail, String secret, String token) async {
+    try {
+      return await server.signIn(mail, secret);
+    } on ServerDown {
+      throw AccountError(deleteNotNow);
+    } on AccountError catch (e) {
+      if (!e.message.contains('400')) rethrow;
+    }
+    try {
+      await server.mirror(token, secret);
+      return await server.signIn(mail, secret);
+    } on AccountError {
+      throw AccountError(deleteNotNow);
+    }
+  }
+
+  /// Deleted after all, and only the answer got lost?
+  static Future<bool> _gone(Supabase server, String mail, String secret) async {
+    try {
+      await server.signIn(mail, secret);
+      return false;
+    } on ServerDown {
+      return false;
+    } on AccountError catch (e) {
+      return e.message.contains('400');
+    }
   }
 
   Future<void> _fresh() async {

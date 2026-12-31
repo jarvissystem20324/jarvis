@@ -250,6 +250,10 @@ class Supabase:
         return self._call("POST", "/functions/v1/mirror", {"token": token_elsewhere, "password": secret},
                           timeout=40) or {}
 
+    # Delete this account on this server (supabase/delete_account.sql). Needs a sign-in from the last minutes.
+    def delete_account(self) -> None:
+        self._call("POST", "/rest/v1/rpc/delete_my_account", {})
+
     def pull(self, since: str) -> list[dict]:
         query = "/rest/v1/vault_items?select=*&order=updated_at.asc"
         if since:
@@ -333,6 +337,12 @@ def _failover(method):
 # One thing at a time uses the saved sign-in: a sync, or the link to the phone. Two at once could
 # each renew it, and the one that saved last would keep a sign-in the server had already replaced.
 SESSION_LOCK = threading.RLock()
+# User ids deleted while JARVIS is running: a sync that was already waiting must not write that sign-in back.
+_DELETED: set[str] = set()
+DELETE_NOT_NOW = ("Nothing was deleted: your account is on two JARVIS servers and one of them isn't answering. "
+                  "Try again in a few minutes.")
+DELETE_UNFINISHED = ("Your account is only partly deleted: one JARVIS server stopped answering. "
+                     "Delete it again in a few minutes to finish.")
 DOWN_SKIP_SECONDS = 300      # a server that just failed isn't asked again for 5 minutes by background sync
 
 
@@ -469,6 +479,8 @@ class Account:
         return self.state.get("email", "")
 
     def _save(self) -> None:
+        if self.state.get("user_id") in _DELETED:
+            self.state = {}
         STATE.save(self.state)
 
     def _session(self, session: dict) -> None:
@@ -708,6 +720,72 @@ class Account:
         """Forget the account on this device. Local chats and keys stay."""
         self.state = {}
         self._save()
+
+    def delete_account(self, password: str) -> None:
+        """Delete this account on every JARVIS server, for good, then forget it here.
+        Local chats and keys stay, as after signing out. Nothing is deleted unless every server answers."""
+        with SESSION_LOCK:
+            if not self.signed_in:
+                raise AccountError("Sign in first.")
+            email, secret, current = self.email, derive(self.email, password).auth, self.server_name
+            try:
+                sessions = {current: self._api(current).sign_in(email, secret)}
+            except ServerDown:
+                raise AccountError(DELETE_NOT_NOW) from None
+            except AccountError as exc:
+                if "400" in str(exc):
+                    raise AccountError("Wrong password. Nothing was deleted.") from None
+                raise
+            for name in self._names():
+                if name != current:
+                    sessions[name] = self._session_for_delete(name, email, secret,
+                                                              sessions[current].get("access_token", ""))
+            # The server this device is on goes last: if something stops halfway, the password still
+            # works here and deleting again finishes the job.
+            order = [n for n in self._names() if n != current] + [current]
+            for position, name in enumerate(order):
+                api = self._api(name)
+                api.token = sessions[name].get("access_token", "")
+                try:
+                    api.delete_account()
+                except AccountError as exc:
+                    if self._gone(api, email, secret):          # it was deleted, only the answer got lost
+                        continue
+                    if position:
+                        raise AccountError(DELETE_UNFINISHED) from None
+                    if isinstance(exc, ServerDown):
+                        raise AccountError(DELETE_NOT_NOW) from None
+                    raise                                       # the server's own reason (an admin account)
+            _DELETED.update(filter(None, ((s.get("user") or {}).get("id") for s in sessions.values())))
+            self.state = {}
+            self._save()
+
+    def _session_for_delete(self, name: str, email: str, secret: str, token: str) -> dict:
+        """A fresh sign-in on the other server. If the account isn't there, or still has an older password,
+        the mirror first copies the account over; a copy left behind would be worse than one deleted twice."""
+        api = self._api(name)
+        try:
+            return api.sign_in(email, secret)
+        except ServerDown:
+            raise AccountError(DELETE_NOT_NOW) from None
+        except AccountError as exc:
+            if "400" not in str(exc):
+                raise
+        try:
+            api.mirror(token, secret)
+            return api.sign_in(email, secret)
+        except AccountError:
+            raise AccountError(DELETE_NOT_NOW) from None
+
+    @staticmethod
+    def _gone(api, email: str, secret: str) -> bool:
+        try:
+            api.sign_in(email, secret)
+        except ServerDown:
+            return False
+        except AccountError as exc:
+            return "400" in str(exc)
+        return False
 
     def ensure_fresh(self) -> None:
         if self.state.get("expires_at", 0) > time.time():

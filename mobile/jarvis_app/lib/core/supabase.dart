@@ -122,6 +122,9 @@ class Supabase {
 
   Future<void> linkDelete(String job) => _call('DELETE', '/rest/v1/pc_link?job_id=eq.${Uri.encodeComponent(job)}');
 
+  /// Delete this account on this server (supabase/delete_account.sql). Needs a sign-in from the last minutes.
+  Future<void> deleteAccount() => _call('POST', '/rest/v1/rpc/delete_my_account', body: {});
+
   /// Copy this account onto this server from the other one (supabase/functions/mirror).
   Future<void> mirror(String tokenElsewhere, String secret) async {
     final saved = token;

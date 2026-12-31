@@ -6,7 +6,7 @@ syncing chats and API keys to your other devices, end-to-end encrypted.
 Sign up:   email → "Send code" → the 6-digit code → a password → your recovery code (shown once)
 Sign in:   email + password
 Forgot:    email → code → recovery code + new password → a new recovery code
-Signed in: Sync now · Sign out (your chats and keys stay on this PC)
+Signed in: Sync now · Sign out (your chats and keys stay on this PC) · Delete my account
 
 Every server call runs on a worker thread; the window never freezes.
 """
@@ -15,10 +15,14 @@ from __future__ import annotations
 
 import threading
 import time
+import webbrowser
 
 import customtkinter as ctk
 
 from jarvis import account
+
+
+PRIVACY_URL = "https://jarvissystem.42web.io/privacy.html"
 
 
 def pro_badge(parent) -> ctk.CTkLabel:
@@ -115,6 +119,7 @@ class AccountWindow(ctk.CTkToplevel):
         self._button("Create an account", self.sign_up_email)
         self._button("I have an account — sign in", self.sign_in, primary=False)
         self._button("Forgot my password", self.reset_email, primary=False)
+        self._privacy_link()
         self._servers_line()
 
     def _share_box(self, value: bool) -> ctk.CTkCheckBox:
@@ -125,6 +130,12 @@ class AccountWindow(ctk.CTkToplevel):
             box.select()
         box.pack(anchor="w", pady=(8, 4))
         return box
+
+    def _privacy_link(self) -> None:
+        link = ctk.CTkLabel(self.body, text="Privacy Policy", cursor="hand2", anchor="w",
+                            font=ctk.CTkFont(size=12, underline=True), text_color=self.colors["accent"])
+        link.pack(anchor="w", pady=(6, 0))
+        link.bind("<Button-1>", lambda _e: webbrowser.open(PRIVACY_URL))
 
     def _servers_line(self) -> None:
         """JARVIS Spark Lite servers: running or not, and planned maintenance."""
@@ -155,6 +166,7 @@ class AccountWindow(ctk.CTkToplevel):
 
         send = self._button("Send code", go)
         self._button("Back", self.home, primary=False)
+        self._privacy_link()
         email.focus_set()
 
     def code_screen(self, purpose: str) -> None:
@@ -260,8 +272,44 @@ class AccountWindow(ctk.CTkToplevel):
 
         share.configure(command=changed)
         self._plan_line()
+        self._account_links()
         self._servers_line()
         self._admin_button()
+
+    def _account_links(self) -> None:
+        """Privacy Policy on the left, Delete my account on the right: small, so neither is hit by accident."""
+        row = ctk.CTkFrame(self.body, fg_color="transparent")
+        row.pack(fill="x", pady=(8, 0))
+        for side, text, color, command in (
+                ("left", "Privacy Policy", self.colors["accent"], lambda: webbrowser.open(PRIVACY_URL)),
+                ("right", "Delete my account…", self.colors["error"], self.delete_screen)):
+            ctk.CTkButton(row, text=text, width=10, height=28, fg_color="transparent", text_color=color,
+                          hover_color=self.colors["accent_dim"], font=ctk.CTkFont(size=12),
+                          command=command).pack(side=side)
+
+    def delete_screen(self) -> None:
+        self._clear("Delete your account?",
+                    f"This deletes {self.acct.email} from the JARVIS servers for good: your synced chats and "
+                    "keys, your usage and your plan, Pro included. It can't be undone.\n\n"
+                    "The chats and keys on this PC and your other devices stay there.\n\n"
+                    "To confirm, type your JARVIS password.")
+        password = self._entry("Your JARVIS password", secret=True)
+
+        def go():
+            if not password.get():
+                self._say("Enter your password to delete the account.", bad=True)
+                return
+            self._work(lambda: self.acct.delete_account(password.get()), self._deleted, button)
+
+        button = self._button("Delete my account", go)
+        button.configure(fg_color="#b91c1c", hover_color="#991b1b", text_color="#ffffff")
+        self._button("Keep my account", self.signed_in, primary=False)
+        password.focus_set()
+
+    def _deleted(self, _result) -> None:
+        self._changed()
+        self.home()
+        self._say("Your account is deleted. The chats and keys on this PC are still here.")
 
     def _plan_line(self) -> None:
         """Free or Pro and what's left today, asked of the server."""

@@ -2,11 +2,14 @@
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import '../core/account.dart';
 import 'theme.dart';
 
-enum _Step { home, signUpEmail, code, password, recovery, signIn, resetEmail, resetFinish, signedIn }
+enum _Step { home, signUpEmail, code, password, recovery, signIn, resetEmail, resetFinish, signedIn, delete }
+
+const privacyUrl = 'https://jarvissystem.42web.io/privacy.html';
 
 class AccountScreen extends StatefulWidget {
   const AccountScreen({super.key});
@@ -77,6 +80,7 @@ class _AccountScreenState extends State<AccountScreen> {
           _primary('Create an account', () => setState(() => _step = _Step.signUpEmail)),
           _secondary('I have an account — sign in', () => setState(() => _step = _Step.signIn)),
           _secondary('Forgot my password', () => setState(() => _step = _Step.resetEmail)),
+          _privacy(),
         ];
       case _Step.signUpEmail:
         return [
@@ -88,6 +92,7 @@ class _AccountScreenState extends State<AccountScreen> {
                 setState(() => _step = _Step.code);
               })),
           _secondary('Back', () => setState(() => _step = _Step.home)),
+          _privacy(),
         ];
       case _Step.code:
         return [
@@ -181,9 +186,61 @@ class _AccountScreenState extends State<AccountScreen> {
                   _message = 'Signed out. Your chats and keys stay on this phone.';
                 });
               })),
+          _privacy(),
+          Padding(
+            padding: const EdgeInsets.only(top: 20),
+            child: TextButton(
+              style: TextButton.styleFrom(foregroundColor: errorColor),
+              onPressed: _busy ? null : () => setState(() {
+                    _pass1.clear();
+                    _message = '';
+                    _step = _Step.delete;
+                  }),
+              child: const Text('Delete my account…'),
+            ),
+          ),
+        ];
+      case _Step.delete:
+        return [
+          _title('Delete your account?', 'This deletes ${a?.email} from the JARVIS servers for good: your synced '
+              "chats and keys, your usage and your plan, Pro included. It can't be undone.\n\n"
+              'The chats and keys on this phone and your other devices stay there.\n\n'
+              'To confirm, type your JARVIS password.'),
+          _field(_pass1, 'Your JARVIS password', secret: true),
+          Padding(
+            padding: const EdgeInsets.only(top: 6),
+            child: FilledButton(
+              style: FilledButton.styleFrom(backgroundColor: const Color(0xFFB91C1C), foregroundColor: Colors.white),
+              onPressed: _busy ? null : _delete,
+              child: const Text('Delete my account'),
+            ),
+          ),
+          _secondary('Keep my account', () => setState(() {
+                _pass1.clear();
+                _message = '';
+                _step = _Step.signedIn;
+              })),
         ];
     }
   }
+
+  Future<void> _delete() async {
+    if (_pass1.text.isEmpty) return setState(() => _message = 'Enter your password to delete the account.');
+    var done = false;
+    await _run((a) async {
+      await a.deleteAccount(_pass1.text);
+      done = true;
+    });
+    if (!done || !mounted) return;
+    setState(() {
+      _pass1.clear();
+      _step = _Step.home;
+      _message = 'Your account is deleted. The chats and keys on this phone are still here.';
+    });
+  }
+
+  Widget _privacy() => _secondary('Privacy Policy',
+      () => launchUrl(Uri.parse(privacyUrl), mode: LaunchMode.externalApplication));
 
   Widget _title(String title, String note) => Padding(
         padding: const EdgeInsets.only(bottom: 16),
@@ -206,7 +263,8 @@ class _AccountScreenState extends State<AccountScreen> {
                     padding: const EdgeInsets.only(top: 12),
                     child: Text(_message,
                         style: TextStyle(color: _message.startsWith('Working') || _message.startsWith('Synced') ||
-                                _message.startsWith('Copied') || _message.startsWith('Signed out')
+                                _message.startsWith('Copied') || _message.startsWith('Signed out') ||
+                                _message.startsWith('Your account is deleted')
                             ? muted : errorColor)),
                   ),
               ]),

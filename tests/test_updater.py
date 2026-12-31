@@ -35,6 +35,7 @@ from jarvis import updater
     ("15.4.22", "15.4.21q1", True),      # it used to read as 15.4.211
     ("16.0.0", "15.4.21q2", True),
     ("16.0.1", "16.0.0", True),
+    ("16.0.2", "16.0.1", True),
     ("15.3.1", "15.4.21q1", False),
 ])
 def test_version_ordering(candidate, current, newer):
