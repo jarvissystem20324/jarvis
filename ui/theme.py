@@ -80,7 +80,7 @@ THEMES: dict[str, dict[str, str]] = {
 # display; Mark III is the suit's red and gold. Both checked against the
 # same contrast as the others: body text on bg stays above 7:1.
 THEMES["hud"] = {
-    "label": "Iron Man HUD",
+    "label": "HUD",
     "appearance": "dark",
     "bg": "#03080f",
     "panel": "#071522",

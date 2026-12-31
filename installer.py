@@ -513,7 +513,7 @@ class InstallerApp(ctk.CTk):
         ).pack(pady=(18, 0))
         ctk.CTkLabel(
             header,
-            text="Just A Rather Very Intelligent System"
+            text="Just say it. JARVIS does it."
             + ("  —  Uninstaller" if self.uninstall_mode else f"  —  version {APP_VERSION}"),
             font=ctk.CTkFont(size=12),
             text_color=COLORS["muted"],

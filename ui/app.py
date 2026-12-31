@@ -249,7 +249,7 @@ class JarvisApp(EightUI, TenUI, ctk.CTk):
 
         ctk.CTkLabel(
             sidebar,
-            text="Just A Rather Very Intelligent System",
+            text="Just say it. JARVIS does it.",
             font=ctk.CTkFont(size=10),
             text_color="#64748b",
             justify="left",

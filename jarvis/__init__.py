@@ -1,4 +1,4 @@
-"""JARVIS — Just A Rather Very Intelligent System."""
+"""JARVIS — an AI assistant for your PC. Just say it, and JARVIS does it."""
 
 from .assistant import Jarvis, JarvisResponse
 

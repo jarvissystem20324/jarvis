@@ -4,7 +4,7 @@
 
 > This guide grew version by version, so some details are older than the app. In JARVIS, `/help` and the Tools page always list the current commands.
 
-Just A Rather Very Intelligent System — a desktop AI assistant with chat, image
+**Just say it. JARVIS does it.** A desktop AI assistant with chat, image
 generation, a design page, voice, and an addon system.
 
 **Runs without paying for anything.** Images generate with no account at all.
@@ -12,14 +12,10 @@ Chat and speech-to-text need one free API key — a free account, no card.
 
 ## Setup
 
-```bash
-python -m venv venv
-venv\Scripts\activate
-pip install -r requirements.txt
-copy .env.example .env
-```
+1. Download [JARVIS-Setup.exe](https://github.com/jarvissystem20324/jarvis/releases/latest/download/JARVIS-Setup.exe) and open it. It works on Windows 10 and 11 and needs no administrator rights.
+2. Paste a free API key when it asks. You can add or change keys any time in Settings.
 
-Then put **at least two** keys in `.env` — providers rate limit, run out of credit and retire models without warning, and a second key is what keeps JARVIS answering when one of those happens:
+Add **at least two** keys: providers rate limit, run out of credit and retire models without warning, and a second key is what keeps JARVIS answering when one of those happens.
 
 | Provider | Get a key | Free? |
 | --- | --- | --- |
@@ -29,16 +25,6 @@ Then put **at least two** keys in `.env` — providers rate limit, run out of cr
 | NVIDIA NIM | <https://build.nvidia.com> | Yes — fast; also makes the images (FLUX) |
 | OpenRouter | <https://openrouter.ai/keys> | Yes — 200/day, and can't be broken by a retired model |
 
-```bash
-python app.py
-```
-
-For the terminal version:
-
-```bash
-python main.py
-```
-
 ## What each part costs
 
 | Capability | Free option | Needs a key? |
@@ -46,7 +32,7 @@ python main.py
 | **Images** | FLUX.1-dev on NVIDIA, else Pollinations | Better with the NVIDIA key; works with none |
 | **Chat** | Gemini, Groq, Mistral or Cloudflare free tier | A free key |
 | **Speech out** | Microsoft's neural voices; the Windows voice offline and in Privacy mode | No |
-| **Speech in** | Groq Whisper or Mistral Voxtral, or local faster-whisper | A free key, or nothing if local |
+| **Speech in** | Groq Whisper or Mistral Voxtral | A free key |
 
 Set `JARVIS_PROVIDER` to pin one backend, or leave it `auto` to try each in
 turn — Gemini, Groq, Inception, NVIDIA, Mistral, Cloudflare Workers AI,
@@ -178,7 +164,7 @@ itself — so a sum is a sum, not an estimate.
   - From the chat: `/slideshow`, `/excelslides`, `/pdfdesign`, `/sketch`, `/cvdesign`, `/bookcover`,
     `/ticket`, `/infographic`, `/carousel`, `/calendarpage`, `/spellcheck`, `/removebg`.
 - **Look and feel:**
-  - HUD and Iron Man themes, accent colour, chat styles, a floating orb, a status bar, corner notifications;
+  - HUD and red-and-gold themes, accent colour, chat styles, a floating orb, a status bar, corner notifications;
   - Ctrl+Alt+R works on selected text in any app; hold Ctrl+Alt+V to talk to JARVIS from any app.
 
 ## What's new in 9.0 — the Design page
@@ -583,15 +569,7 @@ The loader only ever reads the local folder — it never downloads anything.
 Speech output uses OpenAI TTS when a paid key is present and otherwise the
 built-in Windows voices, so it always works offline. Speech input records until
 you stop talking (automatic endpointing) rather than for a fixed window, then
-transcribes through Groq's Whisper — or entirely on your machine if you install
-faster-whisper:
-
-```bash
-pip install faster-whisper
-```
-
-Set `JARVIS_STT_PROVIDER=local` to force offline transcription. The model
-(~145 MB for `base`) downloads once on first use.
+transcribes through Groq's Whisper or Mistral's Voxtral.
 
 ## macOS
 
@@ -600,13 +578,6 @@ Set `JARVIS_STT_PROVIDER=local` to force offline transcription. The model
 JARVIS runs on macOS with the same features. The `.app` is built by CI on real
 Mac hardware, because PyInstaller cannot cross-compile — a Windows machine
 cannot produce a Mac app.
-
-```bash
-git tag -a v2.6 -m "JARVIS 2.6" && git push origin v2.6
-```
-
-That builds `JARVIS-macos-arm64` (Apple Silicon) and `JARVIS-macos-x86_64`
-(Intel) and attaches both to the release.
 
 **On first launch, right-click the app and choose Open**, then confirm. macOS
 warns about apps it cannot verify, and double-clicking will not get past it.
@@ -631,15 +602,10 @@ open it at all.
 
 ## Tests
 
-```bash
-pip install -r requirements-dev.txt
-python -m pytest
-```
-
-Around 170 tests, none of which call a provider — they test what JARVIS does
-with an answer, not the answer, so they need no keys and run in about a
-minute. Every push runs them on Windows and Linux through GitHub Actions
-(`.github/workflows/tests.yml`), with coverage.
+More than 1,400 tests, none of which call a provider: they test what JARVIS does
+with an answer, not the answer, so they need no keys. Every push runs them on
+Windows and Linux through GitHub Actions (`.github/workflows/tests.yml`), with
+coverage.
 
 Many exist because the thing they check was once broken: the dead 3.0 update
 button, code mode forgetting its creator, `echo x & hostname` actually running
@@ -650,21 +616,12 @@ before shipping: version strings agree, the release notes are for this
 version, no `.env` is anywhere near git, the security scan is clean, the tests
 pass.
 
-## Building the EXE and installer
+## The app and the installer
 
-```bash
-python build.py
-```
-
-| Output | What it is |
-| --- | --- |
-| `dist/JARVIS.exe` | The app itself (~45 MB, standalone) |
-| `release/JARVIS-Setup.exe` | Installer with the app bundled inside (~63 MB) |
-
-`python build.py --app` or `--setup` builds just one. The build **runs the
-packaged app's self-test and refuses to produce a release if it fails** — a
-windowed build reports nothing when it dies, so without that gate a broken EXE
-sails straight into `release/` and out to users.
+Every release is built from this repository, and the build **runs the packaged
+app's self-test and refuses to produce a release if it fails**: a windowed app
+reports nothing when it dies, so without that check a broken one could reach
+everyone.
 
 The bundled addons travel inside the EXE and are copied out beside it on first
 run, so they're editable. An addon you delete stays deleted across updates.
