@@ -98,7 +98,7 @@ THEMES["hud"] = {
     "num": "#ffcf6e",
 }
 THEMES["ironman"] = {
-    "label": "Mark III (red and gold)",
+    "label": "Red and gold",
     "appearance": "dark",
     "bg": "#120607",
     "panel": "#1f0b0d",

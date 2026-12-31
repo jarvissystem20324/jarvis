@@ -34,6 +34,7 @@ def test_no_theme_is_named_after_a_film():
     from ui import theme
 
     assert theme.THEMES["hud"]["label"] == "HUD"
+    assert theme.THEMES["ironman"]["label"] == "Red and gold"
     assert not [t["label"] for t in theme.THEMES.values() if "iron man" in t["label"].lower()]
 
 
