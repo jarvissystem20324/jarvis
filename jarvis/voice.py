@@ -46,6 +46,7 @@ CALIBRATION_SECONDS = 0.4
 START_TIMEOUT_SECONDS = 6.0
 SILENCE_SECONDS = 1.2
 MAX_RECORD_SECONDS = 30.0
+QUIETEST_SPEECH = 120.0            # loudness (RMS) of the loudest moment; a quiet room is well under it
 MIN_SPEECH_SECONDS = 0.3
 
 
@@ -399,9 +400,23 @@ class Voice:
         pcm = b"".join(getattr(self, "_ptt_chunks", []))
         self._ptt_chunks = []
         # Under about a third of a second is a mis-press, not a sentence.
-        if len(pcm) < MIC_SAMPLE_RATE // 3 * 2:
+        if len(pcm) < MIC_SAMPLE_RATE // 3 * 2 or not self._loud_enough(pcm):
             return None
         return self._transcribe(pcm)
+
+    def cancel_push_to_talk(self) -> None:
+        """Stop recording and throw it away."""
+        stop = getattr(self, "_ptt_stop", None)
+        if stop is not None:
+            stop.set()
+        self._ptt_stop, self._ptt_chunks = None, []
+
+    @staticmethod
+    def _loud_enough(pcm: bytes) -> bool:
+        """Was anything said? Speech to text invents a sentence when it is given silence."""
+        samples = np.frombuffer(pcm[:len(pcm) // 2 * 2], dtype=np.int16).astype(np.float32)
+        blocks = samples[:len(samples) // BLOCK_SIZE * BLOCK_SIZE].reshape(-1, BLOCK_SIZE)
+        return bool(len(blocks)) and float(np.sqrt(np.mean(np.square(blocks), axis=1)).max()) > QUIETEST_SPEECH
 
     def _record(self, duration: float | None = None) -> bytes:
         """Record until the speaker stops, or for a fixed `duration` if given."""

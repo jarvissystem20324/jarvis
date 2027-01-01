@@ -17,7 +17,7 @@ from . import (
     data as data_mod, imagetools, intents, neural, notes, pc, redact, reminders,
     security, shield, weather, websearch, writer,
 )
-from . import hardware, registry
+from . import hardware, interpreter, registry
 from .config import get_setting
 
 LANGUAGES = {
@@ -555,19 +555,8 @@ class Everyday:
         home = "tr" if self._home_language() == "tr" else "en"
         if target == home:
             home = "en" if home == "tr" else "tr"
-        answer = self.brain.ask_once(
-            "You are a live interpreter. If the text is in "
-            f"{NAMES.get(home, home)}, translate it into {NAMES.get(target, target)}; "
-            f"otherwise translate it into {NAMES.get(home, home)}. Keep the tone and "
-            "meaning, sound natural, and translate only — never answer it. "
-            "Reply exactly as: <language code>|<translation>\n\n"
-            f"Text: {text}"
-        )
-        code, sep, translation = answer.partition("|")
-        code = code.strip().lower()[:2]
-        if not sep or code not in neural.BY_LANGUAGE:
-            code, translation = target, answer
-        translation = translation.strip()
+        line = interpreter.translate(self.brain, text, (home, target))
+        code, translation = line.target, line.translation
         if self.voice.tts_available():
             self.voice.speak(translation, language=code)
         return f"[{NAMES.get(code, code)}] {translation}"

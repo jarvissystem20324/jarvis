@@ -111,6 +111,21 @@ for _code, _word in {"de": "Design", "es": "Diseño", "fr": "Design", "pt": "Des
     TABLES[_code][2].append(_word)
 
 
+# 17.0: the new windows' sentences. Languages without them show English.
+TURKISH_17 = {
+    "Live interpreter": "Canlı tercüman",
+    "Hold Space and speak Turkish or English.": "Boşluk tuşunu basılı tutup Türkçe veya İngilizce konuşun.",
+    "Listening… let go when you're done.": "Dinliyorum… Bitince tuşu bırakın.",
+    "Translating…": "Çevriliyor…",
+    "I didn't hear anything. Hold Space while you speak.": "Bir şey duyamadım. Konuşurken Boşluk tuşunu basılı tutun.",
+    "I couldn't translate that. Check the connection and try again.": "Çeviremedim. Bağlantıyı kontrol edip yeniden deneyin.",
+    "No microphone is available. Connect one, or allow it in Windows settings.":
+        "Mikrofon bulunamadı. Bir mikrofon bağlayın ya da Windows ayarlarından izin verin.",
+    "Voice on.": "Ses açık.", "Voice off: subtitles only.": "Ses kapalı: yalnızca altyazı.",
+    "voice": "ses", "close": "kapat",
+}
+
+
 def merge(languages: dict, strings: dict, answer_in: dict) -> None:
     for code, (name, instruction, values) in TABLES.items():
         languages[code] = name
@@ -118,3 +133,4 @@ def merge(languages: dict, strings: dict, answer_in: dict) -> None:
         answer_in[code] = instruction
     strings.setdefault("tr", {}).update({"Change a Windows setting": "Bir Windows ayarını değiştir", "Hands-free": "Eller serbest",
                                          "Design": "Tasarım"})
+    strings["tr"].update(TURKISH_17)

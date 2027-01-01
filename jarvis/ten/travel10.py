@@ -15,6 +15,15 @@ G = "Travel"
 
 
 class Travel10:
+    @command("interpreter", "interpret", "tercüman", "tercuman", group=G, usage="/interpreter",
+             help="a full-screen live interpreter: hold Space and speak Turkish or English; the other language "
+                  "appears large and is read out", title="Live interpreter", icon="🗣", page="map")
+    def interpreter_cmd(self, args: str, routed: bool = False):
+        from ..assistant import JarvisResponse
+
+        return JarvisResponse(text="🗣 The live interpreter is open. Hold Space and speak; V switches the voice off, "
+                                   "Esc closes it.", open_page="interpreter")
+
     @command("map", group=G, usage="/map [place]", help="opens the map at a place", title="Map", icon="🗺",
              page="map", fields=(field("place", "text", "Place", optional=True, hint="Galata Kulesi"),))
     def map_cmd(self, args: str, routed: bool = False):

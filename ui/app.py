@@ -1666,6 +1666,16 @@ class JarvisApp(EightUI, TenUI, ctk.CTk):
             self.jarvis.toggle_code_mode()
         self.refresh_code_mode()
 
+    def open_interpreter(self) -> None:
+        from ui.interpreter import InterpreterWindow
+
+        window = getattr(self, "interpreter", None)
+        if window is not None and not window.closed:
+            window.lift()
+            window.focus_force()
+            return
+        self.interpreter = InterpreterWindow(self)
+
     def follow_page(self, response) -> None:
         """Open the page a reply asked for ("arcade:chess"), from the chat or a tool form."""
         target = getattr(response, "open_page", "") or ""
@@ -1680,6 +1690,9 @@ class JarvisApp(EightUI, TenUI, ctk.CTk):
                     self.design_page().open_target(part)
             except Exception:
                 pass
+            return
+        if key == "interpreter":
+            self.open_interpreter()
             return
         if key not in BY_KEY:
             return
