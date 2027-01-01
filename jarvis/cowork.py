@@ -44,10 +44,11 @@ from . import apps, kit, library, providers, security, shield
 from .config import IS_WINDOWS
 
 KINDS = ("folder", "inbox", "form", "research", "general", "scratch", "install", "browse", "slides", "website",
-         "project")
+         "project", "photo")
 KIND_LABELS = {"folder": "Folder report", "inbox": "Inbox triage", "form": "Form filler",
                "research": "Research", "general": "Job", "scratch": "Scratch game", "install": "Install",
-               "browse": "Web search", "slides": "Presentation", "website": "Website", "project": "Coding project"}
+               "browse": "Web search", "slides": "Presentation", "website": "Website", "project": "Coding project",
+               "photo": "Photos from the phone"}
 
 PLANNER = (("groq", "openai/gpt-oss-120b"),)
 MAX_FILES = 120
@@ -347,8 +348,13 @@ class Context:
             raise JobError("You said no, so the job stopped. Nothing was read or changed.")
 
     def ask(self, prompt: str, **kwargs) -> str:
+        from .brain import NoAnswer
+
         self.check()
-        return self.brain.ask_once(prompt, **kwargs)
+        try:
+            return kit.ask(self.brain, prompt, **kwargs)
+        except NoAnswer as exc:
+            raise JobError(str(exc)) from None
 
     def ask_json(self, prompt: str, **kwargs):
         self.check()
@@ -1111,9 +1117,16 @@ def run_project(ctx: Context) -> str:
     return report
 
 
+def run_photo(ctx: Context) -> str:
+    from . import photojob
+
+    return photojob.run(ctx)
+
+
 RUNNERS = {"folder": run_folder, "inbox": run_inbox, "form": run_form, "research": run_research,
            "general": run_general, "scratch": run_scratch, "install": run_install, "browse": run_browse,
-           "slides": run_slides, "website": run_website, "project": run_project}
+           "slides": run_slides, "website": run_website, "project": run_project,
+           "photo": run_photo}
 
 
 # --- the manager ------------------------------------------------------------------------------

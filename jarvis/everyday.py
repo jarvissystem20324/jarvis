@@ -555,7 +555,12 @@ class Everyday:
         home = "tr" if self._home_language() == "tr" else "en"
         if target == home:
             home = "en" if home == "tr" else "tr"
-        line = interpreter.translate(self.brain, text, (home, target))
+        from .brain import NoAnswer
+
+        try:
+            line = interpreter.translate(self.brain, text, (home, target))
+        except NoAnswer as exc:
+            return str(exc)
         code, translation = line.target, line.translation
         if self.voice.tts_available():
             self.voice.speak(translation, language=code)

@@ -138,6 +138,11 @@ def _repair(body: str):
     return None
 
 
+def ask(brain, prompt: str, **kwargs) -> str:
+    """The answer, or brain.NoAnswer: for words that are saved in a file or read out."""
+    return getattr(brain, "ask_or_raise", brain.ask_once)(prompt, **kwargs)
+
+
 def ask_json(brain, prompt: str, room: int = 6000, **kwargs):
     with more_room(brain, room):
         return parse_json(brain.ask_once(prompt + "\n\nReturn JSON only.", **kwargs))

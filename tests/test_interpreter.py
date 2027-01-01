@@ -199,3 +199,39 @@ def test_the_chat_opens_it_once(app):  # noqa: F811
     app.follow_page(SimpleNamespace(open_page="interpreter"))
     assert app.interpreter is first and first.winfo_exists()
     first.close()
+
+
+def _silent_brain(monkeypatch):
+    from jarvis.brain import Brain as RealBrain
+
+    brain = RealBrain()
+    monkeypatch.setattr(brain, "_chat_over_chain", lambda *a, **k: (None, "Every provider is busy."))
+    return brain
+
+
+def test_no_answer_is_an_error_and_never_a_translation(base, monkeypatch):
+    from jarvis.brain import NoAnswer
+
+    brain = _silent_brain(monkeypatch)
+    with pytest.raises(NoAnswer, match="Every provider is busy"):
+        interpreter.translate(brain, "Merhaba")
+    assert brain.ask_once("hi") == "Every provider is busy."            # as before, for everyone else
+
+
+def test_translate_in_the_chat_says_what_went_wrong_and_reads_nothing(base, monkeypatch):
+    from jarvis.assistant import Jarvis
+
+    jarvis = Jarvis()
+    said = []
+    monkeypatch.setattr(jarvis, "brain", _silent_brain(monkeypatch))
+    monkeypatch.setattr(jarvis.voice, "speak", lambda *a, **k: said.append(a))
+    jarvis._translate_to = "tr"
+    assert jarvis.translate_line("Hello") == "Every provider is busy." and said == []
+
+
+@needs_display
+def test_the_window_never_reads_an_error_out(window, monkeypatch):
+    window.app.jarvis.brain = _silent_brain(monkeypatch)
+    speak(window)
+    assert "couldn't translate" in window.status and window.lines == []
+    assert not [x for x in window.app.jarvis.voice.log if x[0] == "say"]

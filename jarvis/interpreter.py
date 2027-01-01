@@ -8,7 +8,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
-from . import neural
+from . import kit, neural
 
 _TURKISH = re.compile(r"[çğıöşüÇĞİÖŞÜ]")
 
@@ -28,9 +28,10 @@ def _name(code: str) -> str:
 
 
 def translate(brain, text: str, pair: tuple[str, str] = ("tr", "en")) -> Line:
-    """Translate `text` into whichever language of `pair` it isn't in."""
+    """Translate `text` into whichever language of `pair` it isn't in. brain.NoAnswer when no model answered."""
     home, other = pair
-    answer = brain.ask_once(
+    answer = kit.ask(
+        brain,
         "You are a live interpreter. If the text is in "
         f"{_name(home)}, translate it into {_name(other)}; "
         f"otherwise translate it into {_name(home)}. Keep the tone and "

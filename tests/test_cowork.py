@@ -597,3 +597,16 @@ def test_every_new_command_is_registered():
     for name in ("cowork", "profile", "router", "askdocs", "codetutor", "partner", "uni", "career",
                  "internshipcv", "meeting"):
         assert name in TOOLS, name
+
+
+def test_a_job_never_writes_an_error_message_into_a_document(base, monkeypatch):
+    """ask_once hands back the error as if it were the answer; a job must fail with it, not save it as a report."""
+    from jarvis.brain import Brain
+
+    brain = Brain()
+    monkeypatch.setattr(brain, "_chat_over_chain", lambda *a, **k: (None, "Every provider is busy."))
+    manager = cowork.Manager()
+    manager.brain_factory = lambda: brain
+    monkeypatch.setitem(cowork.RUNNERS, "general", lambda ctx: str(cowork.save_markdown(ctx.ask("write it"), "Report")))
+    job = manager.start("write a report about tea", kind="general", wait=True)
+    assert job.status == "failed" and job.error == "Every provider is busy."

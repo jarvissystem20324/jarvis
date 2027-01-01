@@ -24,7 +24,7 @@ import threading
 import time
 from pathlib import Path
 
-from . import cowork, kit, security
+from . import cowork, kit, photojob, security
 from .config import get_setting
 
 SETTING = "JARVIS_PC_JOBS"
@@ -61,6 +61,7 @@ class PhoneJob:
         self.job: cowork.Job | None = None
         self.refused = ""
         self.files: list[dict] = []
+        self.photos: list[str] = []
         self.question: dict | None = None
         self.answered = threading.Event()
         self.allowed = False
@@ -172,10 +173,11 @@ class Link:
                 self.note = "Sign in to your JARVIS account first (Settings → JARVIS account)."
                 return
             if time.time() - self._here_at >= HERE_SECONDS:
-                acct.link_push([("pc", "here", {"v": 1, "name": pc_name()})])
+                acct.link_push([("pc", "here", {"v": 1, "name": pc_name(), "can": ["photo"]})])
                 self._here_at = time.time()
             if not self._tidied:
                 self._close_old(acct)
+                photojob.forget()                  # left by a job that was cut off
                 self._tidied = True
             for row in acct.link_pull(("job", "answer", "stop")):
                 self._take(acct, row)
@@ -200,28 +202,65 @@ class Link:
         mine = next((j for j in self.jobs if j.id == job_id), None)
         if isinstance(payload, dict):              # None: not written with this account's key, so not ours
             if part == "job" and mine is None:
-                self._new_job(job_id, payload, float(row.get("age") or 0))
+                self._new_job(acct, job_id, payload, float(row.get("age") or 0))
             elif part == "answer" and mine is not None:
                 self._answer(mine, payload)
             elif part == "stop" and mine is not None:
                 self._stop_job(mine)
         acct.link_delete(job_id, part)             # taken: it isn't read again
 
-    def _new_job(self, job_id: str, payload: dict, age: float) -> None:
+    def _photos(self, acct, job_id: str, raw) -> tuple[list[str], str]:
+        """(the photos of a job, saved here; or why not). Their rows are deleted either way."""
+        try:
+            wanted = photojob.listed(raw)
+        except photojob.PhotoError as exc:
+            return [], str(exc)
+        paths, problem = [], ""
+        for number, photo in enumerate(wanted, 1):
+            data = b""
+            for n in range(photo["parts"]):
+                part = f"file-{photo['index']}-{n}"
+                row = next((r for r in acct.link_pull((part,)) if r["job_id"] == job_id), None)
+                piece = (row or {}).get("payload")
+                try:
+                    data += base64.b64decode(piece["data"], validate=True)
+                except (TypeError, KeyError, ValueError):
+                    problem = problem or "The photos didn't arrive completely. Send the job again."
+            if not problem and len(data) != photo["size"]:
+                problem = "The photos didn't arrive completely. Send the job again."
+            if not problem:
+                try:
+                    paths.append(str(photojob.save(data, photojob.folder() / job_id / f"photo-{number}.jpg")))
+                except (photojob.PhotoError, OSError) as exc:
+                    problem = str(exc)
+        for photo in wanted:                       # only once all were read: the server may go down in between
+            self._drop_file(acct, job_id, photo["index"], photo["parts"])
+        if problem:
+            photojob.forget(job_id)
+            return [], problem
+        return paths, ""
+
+    def _new_job(self, acct, job_id: str, payload: dict, age: float) -> None:
         if not _ID.fullmatch(job_id):
             return
         seen = [s for s in SEEN.load() if isinstance(s, str)]
         if job_id in seen:
             return
+        photos, problem = self._photos(acct, job_id, payload.get("photos"))     # a server that is down: next round
         SEEN.save((seen + [job_id])[-500:])        # before it starts: never twice, even after a crash
         goal = str(payload.get("goal") or "").strip()[:GOAL_LIMIT]
         kind = payload.get("kind") if payload.get("kind") in KINDS else "auto"
-        mine = PhoneJob(job_id, goal, kind)
+        if photos and not goal:
+            goal = photojob.NO_GOAL
+        mine = PhoneJob(job_id, goal, "photo" if photos else kind)
+        mine.photos = photos
         try:
             sent = float(payload.get("at") or 0)
         except (TypeError, ValueError):
             sent = 0.0
-        if not goal:
+        if problem:
+            mine.refused = problem
+        elif not goal:
             mine.refused = "The job was empty."
         elif age > FRESH_SECONDS or abs(time.time() - sent) > DAY:
             mine.refused = "This job is too old to start now. Send it again."
@@ -236,8 +275,8 @@ class Link:
         for mine in self.jobs:
             if mine.job is None and not mine.refused and not mine.stopped and not mine.finished:
                 try:
-                    mine.job = self.manager.start(mine.goal, "project" if mine.kind == "project" else None,
-                                                  extra={"phone": mine.id})
+                    mine.job = self.manager.start(mine.goal, mine.kind if mine.kind != "auto" else None,
+                                                  extra={"phone": mine.id, **({"photos": mine.photos} if mine.photos else {})})
                 except cowork.JobError as exc:
                     mine.refused = str(exc)
                 return
@@ -249,6 +288,8 @@ class Link:
             if mine.job is not None and not mine.files:
                 mine.files = self._send_files(acct, mine)
             mine.finished = True
+            if mine.photos:
+                photojob.forget(mine.id)           # also when it was stopped or refused before it began
         try:
             if repr(mine.state()) != mine.sent:
                 self._send_state(acct, mine)

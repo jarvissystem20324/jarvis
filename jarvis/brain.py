@@ -61,6 +61,10 @@ class Cancelled(Exception):
     """
 
 
+class NoAnswer(Exception):
+    """No model answered. The message says why, for the user."""
+
+
 class Brain:
     def __init__(self, model: str | None = None):
         self.history: list[dict[str, str]] = []
@@ -310,12 +314,21 @@ class Brain:
         mode's preferred model is: a refusal or a silence skips that model
         for the session and the ordinary chain answers instead.
         """
+        try:
+            return self.ask_or_raise(prompt, image_b64, targets, target_timeout)
+        except NoAnswer as exc:
+            return str(exc)
+
+    def ask_or_raise(self, prompt: str, image_b64: str | None = None, targets: tuple[tuple[str, str], ...] = (),
+                     target_timeout: float | None = None) -> str:
+        """ask_once for what is saved or read out: no answer is NoAnswer, never an error that looks like one."""
         if image_b64:
+            kind = "jpeg" if image_b64.startswith("/9j/") else "png"
             content = [
                 {"type": "text", "text": prompt},
                 {
                     "type": "image_url",
-                    "image_url": {"url": f"data:image/png;base64,{image_b64}"},
+                    "image_url": {"url": f"data:image/{kind};base64,{image_b64}"},
                 },
             ]
             messages = [{"role": "user", "content": content}]
@@ -326,7 +339,9 @@ class Brain:
             messages, vision=bool(image_b64),
             targets=targets, target_timeout=target_timeout,
         )
-        return reply if reply is not None else (error or "No AI provider is configured.")
+        if reply is None:
+            raise NoAnswer(error or "No AI provider is configured.")
+        return reply
 
     def last_answered(self) -> str:
         """'Provider · model' that produced the most recent reply, or ''."""
