@@ -266,3 +266,22 @@ def test_a_retry_right_after_one_sync(devices):
     pc.sync()
     laptop.sync()
     assert read(pc) == turn("two", "good answer") == read(laptop)
+
+
+def test_renaming_the_open_chat_keeps_what_just_arrived(base):
+    """JARVIS gives a chat its title by itself, maybe right after messages came from the phone."""
+    history.save(chat("one"), name="chat-1")
+    history.set_current("chat-1")
+    history.receive("chat-1", {**history.vault.read_json(history._path()), "messages": chat("one", "from phone")}, None)
+    assert history.rename_chat("chat-1", "Trip") == "" and history.current_name() == "Trip"
+    assert history.changed_elsewhere()
+    history.save(chat("one", "typed here"))                             # the window still has the old messages
+    assert history.load()[0] == chat("one", "from phone", "typed here")
+
+
+def test_the_mark_is_gone_when_another_chat_is_opened(base):
+    history.save(chat("one"), name="Trip")
+    history.set_current("Trip")
+    history.receive("trip", {**history.vault.read_json(history._path()), "messages": chat("one", "from phone")}, None)
+    history.set_current("Homework")
+    assert not history._SYNCED

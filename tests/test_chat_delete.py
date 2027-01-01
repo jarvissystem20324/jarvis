@@ -43,6 +43,7 @@ class Device:
         self.patch.setattr(history, "get_data_dir", lambda: self.folder)
         self.patch.setattr(account, "STATE", self.store)
         history._REMOVED.clear()
+        history._SYNCED.clear()                  # another device is another program
         return account.Account(backends=self.servers)
 
     def sync(self):

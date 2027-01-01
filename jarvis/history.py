@@ -71,6 +71,7 @@ def set_current(name: str) -> None:
         (_chats_dir() / CURRENT_FILE).write_text(name.strip(), encoding="utf-8")
     except OSError:
         pass
+    _SYNCED.intersection_update({_path(name).stem})       # the mark is only about the open chat
 
 
 def _path(name: str | None = None) -> Path:
@@ -194,6 +195,11 @@ def list_chats() -> list[dict]:
 
 def rename_chat(old: str, new: str) -> str:
     """Rename a saved conversation. Returns '' on success, else the reason."""
+    with _LOCK:                                # never while a sync writes the same chat
+        return _rename_chat(old, new)
+
+
+def _rename_chat(old: str, new: str) -> str:
     new = (new or "").strip()
     if not new:
         return "A conversation needs a name."
@@ -208,6 +214,8 @@ def rename_chat(old: str, new: str) -> str:
                 data["name"] = new
                 vault.write_json(target, data)
                 if target != source:
+                    if source.stem in _SYNCED:
+                        _SYNCED.add(target.stem)   # the window still has to take what came
                     _remove(source)            # the copy under the old name goes from the account too
         except (OSError, ValueError) as exc:
             return f"Could not rename it: {exc}"
