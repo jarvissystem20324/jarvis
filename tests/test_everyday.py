@@ -659,9 +659,9 @@ def test_a_question_about_now_searches_the_web_and_cites_it(jarvis, monkeypatch)
 
 
 def test_live_translation_translates_instead_of_answering(jarvis, monkeypatch):
-    monkeypatch.setattr(jarvis.brain, "ask_once", lambda prompt, **k: "tr|Tren istasyonu nerede?")
+    monkeypatch.setattr(jarvis.brain, "ask_or_raise", lambda prompt, **k: "tr|Tren istasyonu nerede? (pretend)")
     assert "on" in jarvis.process("/translate turkish").text
-    assert jarvis.process("Where is the train station?").text == "[Turkish] Tren istasyonu nerede?"
+    assert jarvis.process("Where is the train station?").text == "[Turkish] Tren istasyonu nerede? (pretend)"
     jarvis.process("/translate off")
     assert jarvis._translate_to is None
 

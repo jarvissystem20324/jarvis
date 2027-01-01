@@ -270,7 +270,7 @@ class _Stream:
 
 @pytest.fixture
 def real_voice(base, monkeypatch):
-    monkeypatch.setattr(voice_mod.sd, "InputStream", _Stream, raising=False)
+    monkeypatch.setattr(voice_mod, "sd", SimpleNamespace(InputStream=_Stream, stop=lambda: None), raising=False)   # no sound on CI
     voice = voice_mod.Voice()
     voice._mic_ok = True
     monkeypatch.setattr(voice, "_transcribe", lambda pcm: "heard", raising=False)
