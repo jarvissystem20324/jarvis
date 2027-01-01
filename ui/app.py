@@ -1669,6 +1669,8 @@ class JarvisApp(EightUI, TenUI, ctk.CTk):
     def open_interpreter(self) -> None:
         from ui.interpreter import InterpreterWindow
 
+        if self._handsfree_on:
+            self._set_handsfree(False)           # or the chat would hear, and answer, everything said to the interpreter
         window = getattr(self, "interpreter", None)
         if window is not None and not window.closed:
             window.lift()

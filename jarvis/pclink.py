@@ -122,6 +122,8 @@ class Link:
         self._wake.set()
         for mine in list(self.jobs):
             self._stop_job(mine)
+            if mine.photos and mine.job is None:
+                photojob.forget(mine.id)       # it will never run; a running one deletes its own
         self.note = ""
         if was:
             threading.Thread(target=self._say_goodbye, daemon=True).start()

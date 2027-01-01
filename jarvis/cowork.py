@@ -203,7 +203,7 @@ _WEBSITE = re.compile(rf"{_MAKE}\W+(?:\w+\W+){{0,5}}?{_SITE}|{_SITE_TR}(?:\W+\w+
 
 def detect_kind(goal: str) -> str:
     text = goal or ""
-    if re.match(r"\s*/?deep[\s-]?dive\b", text, re.I):
+    if re.match(r"\s*(/?deepdive\b|deep[\s-]dive\s*:)", text, re.I):
         return "deepdive"
     if _SCRATCH.search(text):
         making = re.search(r"\b(game|project|make|build|create|code|program|oyun\w*|yap\w*)\b", text, re.I)

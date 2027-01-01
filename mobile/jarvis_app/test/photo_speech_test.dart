@@ -92,6 +92,11 @@ void main() {
     expect(tokyo.order, ['job']);
   });
 
+  test('a PC that is off is called off, not old', () async {
+    await expectLater(link.send('x', photos: [photo(10)]), throwsA(predicate((e) => '$e'.contains("isn't connected"))));
+    expect(tokyo.order, isEmpty);
+  });
+
   test('if a piece fails, nothing is left on the server and no job is sent', () async {
     await pc();
     tokyo.breaksAt = 'file-91-0';

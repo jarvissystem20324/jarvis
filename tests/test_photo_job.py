@@ -220,3 +220,102 @@ def test_a_photo_is_sent_as_the_kind_of_picture_it_is(base, monkeypatch):
     for raw, kind in ((picture((10, 10)), "jpeg"), (b"\x89PNG\r\n\x1a\n", "png")):
         brain.ask_once("what is this", image_b64=base64.b64encode(raw).decode())
         assert f"data:image/{kind};base64," in json.dumps(sent[-1])
+
+
+# --- found by the review --------------------------------------------------------------------------------------------
+
+def test_turkish_thousands_are_never_turned_into_something_smaller(base):
+    from openpyxl import load_workbook
+
+    sheet = load_workbook(photojob.write_table("t", ["a"], [["12.500"], ["1.250"], ["1.250,50"], ["249.90"], ["12500"], ["-3.5"]])).active
+    assert [c.value for c in sheet["A"]][1:] == ["12.500", "1.250", "1.250,50", 249.9, 12500, -3.5]
+
+
+def test_strange_characters_do_not_stop_the_table_or_the_document(world):  # noqa: F811
+    from openpyxl import load_workbook
+
+    assert load_workbook(photojob.write_table("t", ["a\x01"], [["b\x02c"]])).active["A2"].value == "bc"
+    world.manager.brain_factory = lambda: Brain(seen="READABLE: yes\n# A\x01\n\nb\x0bc")
+    send(world, [picture()], goal="")
+    assert allow_from_phone(world)["status"] == "done" and world.link.jobs[0].job.outputs[0].endswith(".docx")
+
+
+@pytest.mark.parametrize("goal, kind", [("bunu excele dök", "table"), ("excel'e aktar", "table"), ("powerpointe çevir", "slides")])
+def test_what_to_make_in_everyday_turkish(goal, kind):
+    assert photojob.target(goal) == kind
+
+
+@pytest.mark.parametrize("seen", [
+    "READABLE: no", "READABLE: no\nThe image is too blurry to read any text.", "**Readable:** No.",
+    "The image is too blurry to read any text.", "I cannot read the text in this photo.", "Fotoğraf çok bulanık, yazı okunamıyor."])
+def test_a_blurry_photo_makes_no_file(world, seen):  # noqa: F811
+    world.manager.brain_factory = lambda: Brain(seen=seen)
+    send(world, [picture()], goal="")
+    assert "couldn't read" in allow_from_phone(world)["error"] and world.link.jobs[0].job.outputs == []
+
+
+def test_the_marker_never_reaches_the_document(world):  # noqa: F811
+    from docx import Document
+
+    world.manager.brain_factory = lambda: Brain(seen="READABLE: yes\n# Notes\n\nA blurry memory is hard to read.")
+    send(world, [picture()], goal="")
+    assert allow_from_phone(world)["status"] == "done"
+    text = "\n".join(p.text for p in Document(world.link.jobs[0].job.outputs[0]).paragraphs)
+    assert "READABLE" not in text and "A blurry memory is hard to read." in text
+
+
+def test_a_photo_goes_only_to_the_companies_the_phone_agreed_to(base, monkeypatch):
+    from jarvis import providers
+    from jarvis.brain import Brain as RealBrain, NoAnswer
+
+    keys = {"nvidia", "gemini", "cloudflare", "mistral", "openai", "pollinations", "groq"}
+    monkeypatch.setattr(providers, "has_key", lambda p: p.name in keys)
+    brain, tried = RealBrain(), []
+
+    def call(provider, *a, **k):
+        tried.append(provider.name)
+        raise RuntimeError("503 busy")
+
+    monkeypatch.setattr(providers, "get_client", call)
+    with pytest.raises(NoAnswer):
+        brain.ask_or_raise("read", image_b64="/9j/x", targets=cowork.vision_targets(), only=True)
+    assert set(tried) == {"nvidia", "gemini"}
+    keys -= {"nvidia", "gemini"}
+    tried.clear()
+    with pytest.raises(NoAnswer, match="Gemini"):
+        RealBrain().ask_or_raise("read", image_b64="/9j/x", targets=cowork.vision_targets(), only=True)
+    assert tried == []
+
+
+def test_the_job_asks_for_those_companies_only(world):  # noqa: F811
+    asked = []
+
+    class Only(Brain):
+        def ask_once(self, prompt, image_b64=None, **kwargs):
+            if image_b64:
+                asked.append(kwargs)
+            return super().ask_once(prompt, image_b64, **kwargs)
+
+    world.manager.brain_factory = lambda: Only(then="# A\n\nb")
+    send(world, [picture()])
+    allow_from_phone(world)
+    assert asked == [{"targets": cowork.vision_targets(), "only": True}]
+
+
+def test_switching_phone_jobs_off_deletes_a_waiting_photo(world, monkeypatch):  # noqa: F811
+    world.manager.brain_factory = lambda: Brain()
+    send(world, [picture()])
+    world.until(lambda s: s.get("ask"))                                # the first job waits for an answer
+    send(world, [picture()], job="job-00000002")
+    world.link.step()
+    assert (photojob.folder() / "job-00000002").exists()
+    world.link.stop()
+    assert not (photojob.folder() / "job-00000002").exists()
+
+
+def test_a_file_pretending_to_be_a_huge_picture_is_refused(tmp_path, monkeypatch):
+    with pytest.raises(photojob.PhotoError):
+        photojob.save(b"%!PS-Adobe-3.0 EPSF-3.0\n%%BoundingBox: 0 0 10 10\n", tmp_path / "p.jpg")
+    monkeypatch.setattr(photojob, "MOST_PIXELS", 1000)
+    with pytest.raises(photojob.PhotoError):
+        photojob.save(picture((100, 100)), tmp_path / "p.jpg")

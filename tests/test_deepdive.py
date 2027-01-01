@@ -227,3 +227,67 @@ def test_the_call_to_the_server(monkeypatch):
     monkeypatch.setattr(acct, "_model_call", lambda which, body, timeout: sent.append((which, body)) or {"reply": "ok"}, raising=False)
     assert acct.ask_deepdive("plan", "d", [{"role": "user", "content": "x"}]) == {"reply": "ok"}
     assert sent == [("beta25", {"mode": "deepdive", "step": "plan", "dive": "d", "messages": [{"role": "user", "content": "x"}]})]
+
+
+# --- found by the review: one unanswered call must not cost the whole dive -----------------------------------------
+
+class Moody(Brain):
+    """Doesn't answer when `silent` says so; `waited` counts the pauses."""
+
+    def __init__(self, silent):
+        super().__init__()
+        self.silent = silent
+
+    def ask_or_raise(self, prompt, **kwargs):
+        from jarvis.brain import NoAnswer
+
+        if self.silent(prompt):
+            raise NoAnswer("Every provider is busy.")
+        return self.ask_once(prompt, **kwargs)
+
+
+@pytest.fixture
+def no_waiting(monkeypatch):
+    waited = []
+    monkeypatch.setattr(cowork.Context, "wait", lambda self, seconds: waited.append(seconds))
+    return waited
+
+
+def test_a_section_nobody_answers_shows_its_notes(world, no_waiting):
+    world.brain = Moody(lambda p: "Write one section" in p and "limits" in p.split("answering:")[1][:60])
+    job = world.run()
+    assert job.status == "done", job.error
+    assert "couldn't write this part" in world.report and "Panels turn light into power." in world.report
+    assert "Worth it." in world.report and no_waiting
+
+
+def test_a_conclusion_nobody_answers_still_gives_the_report(world, no_waiting):
+    world.answers["report"] = refused("out_of_gpu", "x", 503)
+    world.brain = Moody(lambda p: "## Bottom line" in p)
+    job = world.run()
+    assert job.status == "done", job.error
+    assert "No model could write a conclusion this time." in world.report and "Solar panels make power [1]." in world.report
+
+
+def test_a_busy_minute_is_waited_out(world, no_waiting):
+    left = [1]
+    world.brain = Moody(lambda p: "help answer" in p and left and left.pop() is not None)
+    assert world.run().status == "done"
+    assert len(no_waiting) == 1 and len(sources(world.report)) == 18 and "couldn't write" not in world.report
+
+
+def test_it_does_not_wait_for_ever(world, no_waiting):
+    world.brain = Moody(lambda p: "sub-questions" not in p)
+    job = world.run()
+    assert job.status == "failed" and "busy" in job.error and len(no_waiting) <= 3
+
+
+def test_the_bottom_line_is_found_however_it_is_written(world):
+    world.answers["report"] = "## SUMMARY\n\nShort.\n\n## Bottom Line:\n\nYes."
+    world.run()
+    assert world.report.index("Short.") < world.report.index("How does it work?") < world.report.index("Yes.")
+
+
+@pytest.mark.parametrize("goal", ["deep dive into the history of tea", "do a deep dive on solar"])
+def test_ordinary_words_stay_ordinary_research_for_free_accounts(goal):
+    assert cowork.detect_kind(goal) != "deepdive"

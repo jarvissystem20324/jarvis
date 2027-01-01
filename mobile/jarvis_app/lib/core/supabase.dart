@@ -142,7 +142,8 @@ class Supabase {
   }
 
   Future<void> linkPush(Map<String, dynamic> row) =>
-      _call('POST', '/rest/v1/pc_link', body: row, prefer: 'resolution=merge-duplicates');
+      _call('POST', '/rest/v1/pc_link', body: row, prefer: 'resolution=merge-duplicates',
+          seconds: 90); // a piece of a photo is 1.8 MB, and a phone may be on a slow network
 
   Future<void> linkDelete(String job) => _call('DELETE', '/rest/v1/pc_link?job_id=eq.${Uri.encodeComponent(job)}');
 

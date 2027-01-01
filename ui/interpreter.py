@@ -12,11 +12,15 @@ import tkinter.font
 
 from jarvis import interpreter
 from jarvis.i18n import t
+from jarvis.voice import MAX_RECORD_SECONDS, MicrophoneError
 from ui.pages.base import safe_after
 
 BG, SAID, DIM, HINT, ACCENT, LIVE = "#000000", "#9ca3af", "#4b5563", "#6b7280", "#22d3ee", "#ef4444"
 KEEP = 3                 # earlier lines still shown, dimmed
 BIGGEST, SMALLEST = 84, 20
+SLOW_MS = 8000           # then a new press may leave the old one behind
+
+NO_MICROPHONE = "No microphone is available. Connect one, or allow it in Windows settings."
 
 
 class InterpreterWindow(tkinter.Toplevel):
@@ -24,7 +28,8 @@ class InterpreterWindow(tkinter.Toplevel):
         super().__init__(app)
         self.app = app
         self.lines: list[interpreter.Line] = []
-        self.recording = self.busy = self.closed = False
+        self.recording = self.busy = self.slow = self.closed = False
+        self.turn = 0                                # which press an answer belongs to
         self.voice_on, self.status = True, ""
         self.title("JARVIS — " + t("Live interpreter"))
         self.configure(bg=BG)
@@ -53,14 +58,16 @@ class InterpreterWindow(tkinter.Toplevel):
     # --- speaking --------------------------------------------------------------------------------
 
     def press(self) -> None:
-        if self.recording or self.busy or self.closed:
+        if self.recording or self.closed or (self.busy and not self.slow):
             return                                   # Windows repeats a key that is held down
         voice = self.app.jarvis.voice
-        voice.stop()                                 # never record our own voice
+        voice.stop(wait=False)                       # never record our own voice
         if not voice.start_push_to_talk():
-            self.say(t("No microphone is available. Connect one, or allow it in Windows settings."))
+            self.say(t(NO_MICROPHONE))
             return
-        self.recording = True
+        self.turn += 1                               # an answer still on its way is for an older press now
+        self.recording, self.busy, self.slow = True, False, False
+        self.after(int(MAX_RECORD_SECONDS * 1000) - 300, lambda turn=self.turn: self._full(turn))
         self.say(t("Listening… let go when you're done."))
 
     def release(self) -> None:
@@ -68,6 +75,8 @@ class InterpreterWindow(tkinter.Toplevel):
             return
         self.recording, self.busy = False, True
         self.say(t("Translating…"))
+        turn = self.turn
+        self.after(SLOW_MS, lambda: self._slow(turn))
         voice, brain = self.app.jarvis.voice, self.app.jarvis.brain
 
         def work():
@@ -78,29 +87,43 @@ class InterpreterWindow(tkinter.Toplevel):
                     line = interpreter.translate(brain, heard)
                 else:
                     problem = t("I didn't hear anything. Hold Space while you speak.")
+            except MicrophoneError:
+                problem = t(NO_MICROPHONE)
             except Exception:
                 problem = t("I couldn't translate that. Check the connection and try again.")
             if line is not None and not line.translation:
                 line, problem = None, t("I couldn't translate that. Check the connection and try again.")
-            safe_after(self, lambda: self._done(line, problem))
+            safe_after(self, lambda: self._done(line, problem, turn))
 
         threading.Thread(target=work, daemon=True, name="interpreter").start()
 
-    def _done(self, line, problem: str) -> None:
-        if self.closed:
+    def _full(self, turn: int) -> None:
+        """The recording is as long as it can be: translate it, before words are lost without a sign."""
+        if self.recording and turn == self.turn:
+            self.release()
+
+    def _slow(self, turn: int) -> None:
+        if self.busy and turn == self.turn and not self.closed:
+            self.slow = True
+            self.say(t("This is taking long. Hold Space to try again."))
+
+    def _done(self, line, problem: str, turn: int) -> None:
+        if self.closed or turn != self.turn:
             return
-        self.busy = False
+        self.busy = self.slow = False
         if line is None:
             self.say(problem)
             return
         self.show(line)
         if self.voice_on and self.app.jarvis.voice.tts_available():
-            self.app.jarvis.voice.speak(line.translation, language=line.target)
+            # Off the window's thread: it waits for the last sentence to fall silent.
+            threading.Thread(target=self.app.jarvis.voice.speak, args=(line.translation, False, line.target),
+                             daemon=True).start()
 
     def toggle_voice(self) -> None:
         self.voice_on = not self.voice_on
         if not self.voice_on:
-            self.app.jarvis.voice.stop()
+            self.app.jarvis.voice.stop(wait=False)
         self.say(t("Voice on.") if self.voice_on else t("Voice off: subtitles only."))
 
     # --- what is on the screen -------------------------------------------------------------------
@@ -176,7 +199,7 @@ class InterpreterWindow(tkinter.Toplevel):
         voice = self.app.jarvis.voice
         if was_recording:
             threading.Thread(target=self._drop_recording, args=(voice,), daemon=True).start()
-        voice.stop()
+        voice.stop(wait=False)
         try:
             self.destroy()
         except tkinter.TclError:

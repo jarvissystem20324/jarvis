@@ -50,6 +50,19 @@ QUIETEST_SPEECH = 120.0            # loudness (RMS) of the loudest moment; a qui
 MIN_SPEECH_SECONDS = 0.3
 
 
+class MicrophoneError(RuntimeError):
+    """The microphone could not be opened: not allowed, taken, or gone."""
+
+
+def _refresh_devices() -> None:
+    """PortAudio lists the devices once, at start; look again, for a microphone connected since."""
+    try:
+        sd._terminate()
+        sd._initialize()
+    except Exception:
+        pass
+
+
 class Voice:
     def __init__(self):
         self._speak_thread: threading.Thread | None = None
@@ -128,8 +141,14 @@ class Voice:
         if block:
             thread.join()
 
-    def stop(self) -> None:
-        """Interrupt any in-progress speech."""
+    def _stopped(self) -> bool:
+        """Is this speaking thread over? Also when a newer sentence has taken its place meanwhile."""
+        thread = self.__dict__.get("_speak_thread")
+        return self._stop_flag.is_set() or (thread is not None and threading.current_thread() is not thread
+                                            and threading.current_thread() is not threading.main_thread())
+
+    def stop(self, wait: bool = True) -> None:
+        """Interrupt any in-progress speech. wait=False: don't wait for its thread, which may be fetching a voice."""
         self._stop_flag.set()
         self._player.stop()
         if _HAS_AUDIO:
@@ -146,7 +165,7 @@ class Voice:
                 pass
         with self._lock:
             thread = self._speak_thread
-        if thread and thread.is_alive() and thread is not threading.current_thread():
+        if wait and thread and thread.is_alive() and thread is not threading.current_thread():
             thread.join(timeout=2.0)
 
     def pause(self) -> bool:
@@ -164,15 +183,15 @@ class Voice:
     def _speak_worker(self, text: str, language: str | None = None) -> None:
         if self._speak_neural(text, language):
             return
-        if self._stop_flag.is_set():
+        if self._stopped():
             return
         if self._openai_tts_ok and self._speak_openai(text):
             return
-        if self._stop_flag.is_set():
+        if self._stopped():
             return
         if self._pollinations_tts_ok and self._speak_pollinations(text):
             return
-        if not self._stop_flag.is_set():
+        if not self._stopped():
             self._speak_offline(text)
 
     def _speak_neural(self, text: str, language: str | None = None) -> bool:
@@ -207,7 +226,7 @@ class Voice:
         self._neural_failures = 0
 
         for index in range(len(pieces)):
-            if self._stop_flag.is_set():
+            if self._stopped():
                 return True
             prefetch = None
             if index + 1 < len(pieces):
@@ -215,7 +234,7 @@ class Voice:
                 prefetch.start()
             audio = results.pop(index, None)
             if isinstance(audio, bytes):
-                if not self._player.play(audio, self._stop_flag.is_set):
+                if not self._player.play(audio, self._stopped):
                     return index > 0
             if prefetch is not None:
                 prefetch.join()
@@ -270,7 +289,7 @@ class Voice:
         return self._play_pcm(pcm)
 
     def _play_pcm(self, pcm: bytes) -> bool:
-        if self._stop_flag.is_set() or not pcm:
+        if self._stopped() or not pcm:
             return True  # treated as handled; nothing more to say
         try:
             samples = np.frombuffer(pcm, dtype=np.int16)
@@ -357,13 +376,17 @@ class Voice:
     def start_push_to_talk(self) -> bool:
         """Begin recording. Returns False if the microphone is unavailable."""
         if not self._mic_ok:
+            _refresh_devices()
+            self._mic_ok = self._probe_mic()
+        if not self._mic_ok:
             return False
         if getattr(self, "_ptt_stop", None) is not None:
             return True          # already recording
 
-        self.stop()              # never record our own speech
-        self._ptt_chunks: list[bytes] = []
-        self._ptt_stop = threading.Event()
+        self.stop(wait=False)    # never record our own speech, and never make the speaker wait for it
+        chunks: list[bytes] = []
+        stop = threading.Event()
+        self._ptt_chunks, self._ptt_stop, self._ptt_error = chunks, stop, None
 
         def record() -> None:
             try:
@@ -373,14 +396,15 @@ class Voice:
                 ) as stream:
                     limit = MAX_RECORD_SECONDS * MIC_SAMPLE_RATE
                     captured = 0
-                    while not self._ptt_stop.is_set() and captured < limit:
+                    while not stop.is_set() and captured < limit:
                         block, _overflowed = stream.read(BLOCK_SIZE)
-                        self._ptt_chunks.append(bytes(block))
+                        chunks.append(bytes(block))
                         captured += BLOCK_SIZE
-            except Exception:
-                # A microphone that disappears mid-press should end the
-                # recording, not take the window down with it.
-                self._ptt_chunks = []
+            except Exception as exc:
+                # A microphone that can't be opened, or disappears mid-press, should end the
+                # recording, not take the window down with it. stop_push_to_talk says so.
+                if self._ptt_stop is stop:
+                    self._ptt_error = exc
 
         self._ptt_thread = threading.Thread(target=record, daemon=True)
         self._ptt_thread.start()
@@ -399,6 +423,9 @@ class Voice:
 
         pcm = b"".join(getattr(self, "_ptt_chunks", []))
         self._ptt_chunks = []
+        problem, self._ptt_error = getattr(self, "_ptt_error", None), None
+        if problem is not None and len(pcm) < MIC_SAMPLE_RATE // 3 * 2:
+            raise MicrophoneError(str(problem)[:200])
         # Under about a third of a second is a mis-press, not a sentence.
         if len(pcm) < MIC_SAMPLE_RATE // 3 * 2 or not self._loud_enough(pcm):
             return None

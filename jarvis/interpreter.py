@@ -36,7 +36,7 @@ def translate(brain, text: str, pair: tuple[str, str] = ("tr", "en")) -> Line:
         f"{_name(home)}, translate it into {_name(other)}; "
         f"otherwise translate it into {_name(home)}. Keep the tone and "
         "meaning, sound natural, and translate only — never answer it. "
-        "Reply exactly as: <language code>|<translation>\n\n"
+        "Reply exactly as: <code of the language you translated into>|<translation>\n\n"
         f"Text: {text}"
     )
     code, sep, translation = answer.partition("|")
@@ -45,4 +45,10 @@ def translate(brain, text: str, pair: tuple[str, str] = ("tr", "en")) -> Line:
         translation = answer
         # No code: in Turkish and something else, the letters of the answer tell.
         code = "tr" if "tr" in pair and _TURKISH.search(answer) else (other if other != "tr" else home)
+    elif "tr" in pair:
+        # Some models answer with the code of what was said, and the wrong voice would read it out.
+        if code != "tr" and _TURKISH.search(translation) and not _TURKISH.search(text):
+            code = "tr"
+        elif code == "tr" and _TURKISH.search(text) and not _TURKISH.search(translation):
+            code = other if other != "tr" else home
     return Line(text, translation.strip(), other if code == home else home, code)

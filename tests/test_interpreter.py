@@ -82,7 +82,7 @@ class Voice:
     def speak(self, text, block=False, language=None):
         self.log.append(("say", text, language))
 
-    def stop(self):
+    def stop(self, wait=True):
         self.log.append("quiet")
 
     def tts_available(self):
@@ -235,3 +235,137 @@ def test_the_window_never_reads_an_error_out(window, monkeypatch):
     speak(window)
     assert "couldn't translate" in window.status and window.lines == []
     assert not [x for x in window.app.jarvis.voice.log if x[0] == "say"]
+
+
+# --- found by the review --------------------------------------------------------------------------------------------
+
+def test_the_wrong_language_code_is_put_right():
+    """Some models answer with the code of what was said; the wrong voice would read it."""
+    assert interpreter.translate(Brain("tr|Good evening"), "İyi akşamlar").target == "en"
+    assert interpreter.translate(Brain("en|İyi akşamlar"), "Good evening").target == "tr"
+    brain = Brain("en|x")
+    interpreter.translate(brain, "y")
+    assert "the language you translated into" in brain.prompts[0]
+
+
+class _Stream:
+    """A microphone: `fails` can't be opened; otherwise endless quiet noise."""
+    fails = False
+
+    def __init__(self, **_):
+        if self.fails:
+            raise OSError("Error opening InputStream: access denied")
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        return False
+
+    def read(self, n):
+        import time
+        time.sleep(0.01)
+        return np.full((n, 1), 3000, dtype=np.int16), False
+
+
+@pytest.fixture
+def real_voice(base, monkeypatch):
+    monkeypatch.setattr(voice_mod.sd, "InputStream", _Stream, raising=False)
+    voice = voice_mod.Voice()
+    voice._mic_ok = True
+    monkeypatch.setattr(voice, "_transcribe", lambda pcm: "heard", raising=False)
+    return voice
+
+
+def test_a_microphone_that_is_not_allowed_is_an_error_and_not_silence(real_voice, monkeypatch):
+    import time
+
+    monkeypatch.setattr(_Stream, "fails", True)
+    assert real_voice.start_push_to_talk()
+    time.sleep(0.1)
+    with pytest.raises(voice_mod.MicrophoneError):
+        real_voice.stop_push_to_talk()
+    monkeypatch.setattr(_Stream, "fails", False)
+    assert real_voice.start_push_to_talk()                              # and the next press works
+    time.sleep(0.6)
+    assert real_voice.stop_push_to_talk() == "heard"
+
+
+def test_a_microphone_connected_later_is_found(real_voice, monkeypatch):
+    real_voice._mic_ok = False
+    monkeypatch.setattr(real_voice, "_probe_mic", lambda: True, raising=False)
+    monkeypatch.setattr(voice_mod, "_refresh_devices", lambda: None, raising=False)
+    assert real_voice.start_push_to_talk()
+    real_voice.cancel_push_to_talk()
+
+
+def test_recording_starts_at_once_while_a_sentence_is_still_being_fetched(real_voice, monkeypatch):
+    import threading
+    import time
+
+    gate, played = threading.Event(), []
+    monkeypatch.setattr(real_voice, "_speak_neural", lambda text, language=None: gate.wait(5) and False, raising=False)
+    monkeypatch.setattr(real_voice, "_speak_offline", lambda text: played.append(text), raising=False)
+    real_voice._openai_tts_ok = real_voice._pollinations_tts_ok = False
+    real_voice.speak("old sentence")
+    began = time.time()
+    assert real_voice.start_push_to_talk()
+    assert time.time() - began < 0.3
+    real_voice.cancel_push_to_talk()
+    real_voice.speak("new sentence")
+    gate.set()
+    time.sleep(0.4)
+    assert played == ["new sentence"]                                   # the old one never comes back
+
+
+@needs_display
+def test_the_window_names_the_microphone_when_it_is_not_allowed(window):
+    window.app.jarvis.voice.error = voice_mod.MicrophoneError("access denied")
+    speak(window)
+    assert "microphone" in window.status and window.lines == []
+
+
+@needs_display
+def test_hands_free_is_switched_off_first(app):  # noqa: F811
+    switched = []
+    app._handsfree_on = True
+    app._set_handsfree = lambda on: switched.append(on) or setattr(app, "_handsfree_on", on)
+    app.open_interpreter()
+    assert switched == [False]
+    app.interpreter.close()
+
+
+@needs_display
+def test_a_slow_answer_can_be_left_behind(window, monkeypatch):
+    from ui import interpreter as ui_interpreter
+
+    started = []
+
+    class Later:
+        def __init__(self, target=None, args=(), **_):
+            self.run = lambda: target(*args)
+
+        def start(self):
+            started.append(self.run)
+
+    monkeypatch.setattr(ui_interpreter, "threading", SimpleNamespace(Thread=Later))
+    window.press()
+    window.release()
+    window.press()
+    assert not window.recording and "Translating" in window.status      # a second press right away changes nothing
+    window._slow(window.turn)
+    assert "Hold Space" in window.status
+    window.press()
+    assert window.recording
+    started[0]()                                                        # the old answer arrives now
+    assert window.lines == [] and window.recording
+    window.release()
+    started[-1]()
+    assert [line.translation for line in window.lines] == ["Good evening"]
+
+
+@needs_display
+def test_a_very_long_sentence_is_sent_and_not_cut_off_silently(window):
+    window.press()
+    window._full(window.turn)
+    assert not window.recording and window.lines and window.lines[0].translation == "Good evening"

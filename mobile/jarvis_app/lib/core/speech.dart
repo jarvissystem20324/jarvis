@@ -35,8 +35,9 @@ class PhoneSpeech implements Speech {
   Completer<String>? _done;
   String _words = '';
 
-  void _finish([String? error]) {
-    final done = _done;
+  void _finish([String? error]) => _end(_done, error);
+
+  void _end(Completer<String>? done, [String? error]) {
     if (done == null || done.isCompleted) return;
     if (_words.isEmpty) {
       done.completeError(SpeechProblem(speechWords(error ?? 'error_no_match')));
@@ -49,12 +50,17 @@ class PhoneSpeech implements Speech {
   Future<String> listen({required bool turkish, required void Function(String) heard}) async {
     _words = '';
     final ready = await _engine.initialize(
-      onError: (e) => _finish(e.errorMsg),
-      onStatus: (s) {
-        if (s == SpeechToText.doneStatus) _finish();
-      },
       options: [SpeechToText.androidNoBluetooth], // no permission for nearby devices just for this
     );
+    // Set here, not in initialize(): the plugin is one for the whole app and keeps the first listeners it was given,
+    // which belong to a screen that may be closed by now.
+    _engine.errorListener = (e) => _finish(e.errorMsg);
+    _engine.statusListener = (s) {
+      if (s != SpeechToText.doneStatus) return;
+      final mine = _done;
+      // Without words, Android says why right after this: give it a moment, so the reason isn't lost.
+      _words.isEmpty ? Timer(const Duration(milliseconds: 500), () => _end(mine)) : _end(mine);
+    };
     if (!ready) {
       throw SpeechProblem(speechWords(await _engine.hasPermission ? '' : 'error_permission'));
     }
@@ -78,8 +84,9 @@ class PhoneSpeech implements Speech {
 
   @override
   Future<void> stop() async {
+    final mine = _done; // not a later listening that starts within these two seconds
     await _engine.stop();
     // The last words may still be on their way; if the service stays silent, what was heard so far is the answer.
-    Timer(const Duration(seconds: 2), _finish);
+    Timer(const Duration(seconds: 2), () => _end(mine));
   }
 }

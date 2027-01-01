@@ -121,6 +121,7 @@ TURKISH_17 = {
     "I couldn't translate that. Check the connection and try again.": "Çeviremedim. Bağlantıyı kontrol edip yeniden deneyin.",
     "No microphone is available. Connect one, or allow it in Windows settings.":
         "Mikrofon bulunamadı. Bir mikrofon bağlayın ya da Windows ayarlarından izin verin.",
+    "This is taking long. Hold Space to try again.": "Uzun sürüyor. Yeniden denemek için Boşluk tuşunu basılı tutun.",
     "Voice on.": "Ses açık.", "Voice off: subtitles only.": "Ses kapalı: yalnızca altyazı.",
     "voice": "ses", "close": "kapat",
 }

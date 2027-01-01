@@ -78,7 +78,9 @@ class PcLink {
     final id = 'j${randomBytes(16).map((b) => b.toRadixString(16).padLeft(2, '0')).join()}';
     final listed = <Map<String, int>>[];
     if (photos.isNotEmpty) {
-      if (!((await findPc())?.photos ?? false)) throw Exception(oldPc);
+      final pc = await findPc();
+      if (pc == null) throw Exception("Your PC isn't connected right now. Open JARVIS there, then try again.");
+      if (!pc.photos) throw Exception(oldPc);
       for (final (i, photo) in photos.indexed) {
         final size = await photo.length();
         if (size > _photoLimit) throw Exception('This photo is too big to send. Take it again, or choose another.');

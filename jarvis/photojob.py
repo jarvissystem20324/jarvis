@@ -18,9 +18,16 @@ FIRST, MOST = 90, 3              # photos travel as file-90 … file-92; the PC'
 PIECE = 1_000_000
 SIZE_LIMIT = 6_000_000
 LONGEST_SIDE = 2000
+MOST_PIXELS = 60_000_000         # more than any phone's photo after the app has made it smaller
 NO_GOAL = "Type up my photos"
-_TABLE = re.compile(r"\b(tables?|spreadsheets?|excel|xlsx|tablo\w*|çizelge\w*)\b", re.I)
-_SLIDES = re.compile(r"\b(slides?|presentation|powerpoint|pptx|deck|slayt\w*|sunum\w*|sunu)\b", re.I)
+_TABLE = re.compile(r"\b(tables?|spreadsheets?|excel\w*|xlsx|tablo\w*|çizelge\w*)\b", re.I)
+_SLIDES = re.compile(r"\b(slides?|presentation|powerpoint\w*|pptx|deck|slayt\w*|sunum\w*|sunu)\b", re.I)
+
+
+_BAD = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]")       # Word and Excel refuse these
+_MARK = re.compile(r"^\W*readable\W*(yes|no)\b[^\n]*\n?", re.I)
+_CANNOT = re.compile(r"\b(too (blurry|dark)|blurr(y|ed)|can(no|')t (read|make out)|unable to read|not (legible|readable)|"
+                     r"illegible|bulanık\w*|okunam\w*|okuyam\w*)\b", re.I)
 
 
 class PhotoError(Exception):
@@ -59,13 +66,28 @@ def save(data: bytes, path: Path) -> Path:
     from PIL import Image, ImageOps
 
     try:
-        image = ImageOps.exif_transpose(Image.open(io.BytesIO(data))).convert("RGB")
+        image = Image.open(io.BytesIO(data), formats=("JPEG", "PNG", "WEBP"))
+        if image.width * image.height > MOST_PIXELS:
+            raise ValueError("too many pixels")
+        image = ImageOps.exif_transpose(image).convert("RGB")
     except Exception:
         raise PhotoError("One of the files isn't a picture.") from None
     image.thumbnail((LONGEST_SIDE, LONGEST_SIDE))
     path.parent.mkdir(parents=True, exist_ok=True)
     image.save(path, "JPEG", quality=88)
     return path
+
+
+def _words(answer: str) -> str:
+    """What the model read, or "" when it could read nothing. It says so itself in its first line; an answer without
+    that line is only believed when it isn't a short excuse."""
+    text = _BAD.sub("", answer or "")
+    mark = _MARK.match(text)
+    if mark:
+        text = "" if mark.group(1).lower() == "no" else text[mark.end():]
+    elif len(text) < 300 and _CANNOT.search(text):
+        text = ""
+    return text.strip() if _readable(text) else ""
 
 
 def _readable(text: str) -> bool:
@@ -94,13 +116,14 @@ def _run(ctx: "cowork.Context") -> str:
     for number, path in enumerate(photos, 1):
         ctx.note(0, f"{number}/{len(photos)}", (number - 1) / max(len(photos), 1))
         answer = ctx.ask(
-            "Copy everything written in this photo as Markdown, exactly as it is, in its own language: headings, "
-            "lists and tables too. Don't translate, correct, answer or explain anything, and never guess: put "
-            "[unreadable] where you can't read something. If there is no writing but the photo shows something, "
-            "describe it in a few sentences. If you can make out nothing at all, answer only NOTHING.",
-            image_b64=base64.b64encode(path.read_bytes()).decode("ascii"), targets=cowork.vision_targets())
-        if _readable(answer):
-            read.append(answer.strip())
+            "First line: READABLE: yes, or READABLE: no when the photo is too blurry, dark or empty to use; then stop "
+            "there. After a yes: copy everything written in the photo as Markdown, exactly as it is, in its own "
+            "language, with headings, lists and tables. Don't translate, correct, answer or explain anything, and "
+            "never guess: put [unreadable] where you can't read something. Only if a clear photo has no writing at "
+            "all, describe what it shows in a few sentences.",
+            image_b64=base64.b64encode(path.read_bytes()).decode("ascii"), targets=cowork.vision_targets(), only=True)
+        if words := _words(answer):
+            read.append(words)
     if not read:
         raise cowork.JobError("I couldn't read anything in the photos. Take them again in good light, straight from above.")
     gaps = sum(text.lower().count("[unreadable]") for text in read)
@@ -151,10 +174,11 @@ def write_table(title: str, columns: list[str], rows: list[list]) -> Path:
     sheet = book.active
     for y, row in enumerate([columns, *rows], 1):
         for x, value in enumerate(row[:len(columns)], 1):
-            if isinstance(value, str) and y > 1 and re.fullmatch(r"-?(0|[1-9]\d{0,14})(\.\d+)?", value.strip()):
+            # "12.500" is twelve thousand five hundred in Turkish: three digits after one dot stay as they were written.
+            if isinstance(value, str) and y > 1 and re.fullmatch(r"-?(0|[1-9]\d{0,14})(\.(\d{1,2}|\d{4,}))?", value.strip()):
                 value = float(value) if "." in value else int(value)
             elif not isinstance(value, (int, float, type(None))):
-                value = str(value)[:2000]
+                value = _BAD.sub("", str(value))[:2000]
             cell = sheet.cell(row=y, column=x, value=value)
             if isinstance(value, str):
                 cell.data_type = "s"                 # text from a photo is never a formula

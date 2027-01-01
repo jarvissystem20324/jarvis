@@ -19,8 +19,9 @@ MOST_PAGES, PER_SITE, PER_SEARCH = 18, 3, 5
 PAGE_CHARS, NOTE_CHARS = 5000, 500
 NOTES_FOR_OURS = 10_000          # the server takes 12,000 characters in all
 SIGN_IN = "Deep Dive is for JARVIS Pro accounts. Sign in first: Settings › JARVIS account."
+PAUSE, MOST_PAUSES = 80, 3       # a busy provider rests for 75 seconds (brain.COOLDOWN); wait it out, but not for ever
 NOT_NOW = {"out_of_gpu", "too_slow", "resting", "server"}
-_WORDS = re.compile(r"^\s*/?deep[\s-]?dive\b[\s:,-]*", re.I)
+_WORDS = re.compile(r"^\s*(/?deepdive\b[\s:,-]*|deep[\s-]dive\s*:\s*)", re.I)
 
 
 def question(goal: str) -> str:
@@ -64,6 +65,24 @@ def read_plan(text: str | None) -> tuple[str, list[tuple[str, str]]]:
     return (str(plan.get("title") or "").strip()[:80], parts[:6]) if len(parts) >= 2 else ("", [])
 
 
+class _Patient:
+    """Asks the free models, and waits once when none of them answers: eighteen pages in a row can tire a free key."""
+
+    def __init__(self, ctx) -> None:
+        self.ctx, self.pauses = ctx, 0
+
+    def ask(self, prompt: str) -> str:
+        self.ctx.check()
+        try:
+            return kit.ask(self.ctx.brain, prompt)
+        except NoAnswer:
+            if self.pauses >= MOST_PAUSES:
+                raise
+        self.pauses += 1
+        self.ctx.wait(PAUSE)                          # Stop ends it at once
+        return kit.ask(self.ctx.brain, prompt)
+
+
 def _site(url: str) -> str:
     return (urlsplit(url).hostname or url).lower().removeprefix("www.")
 
@@ -71,7 +90,7 @@ def _site(url: str) -> str:
 def run(ctx: "cowork.Context") -> str:
     from . import websearch
 
-    goal, dive = question(ctx.job.goal), str(uuid.uuid4())
+    goal, dive, patient = question(ctx.job.goal), str(uuid.uuid4()), _Patient(ctx)
     ctx.plan("Plan", "Search", "Read and take notes", "Write", "Conclude")
 
     ctx.step(0)
@@ -124,7 +143,7 @@ def run(ctx: "cowork.Context") -> str:
         if len(text.strip()) < 200:
             continue
         try:
-            note = kit.ask(ctx.brain, (
+            note = patient.ask((
                 f"{shield.RULE}\nFrom this page, note the facts, numbers and dates that help answer: “{parts[part][0]}” "
                 f"(for a report on: “{goal[:500]}”). At most {NOTE_CHARS} characters, no opinions of your own. If the "
                 f"page doesn't help, answer only SKIP.\n\n{shield.wrap(text[:PAGE_CHARS], item.url)[0]}")).strip()
@@ -150,11 +169,16 @@ def run(ctx: "cowork.Context") -> str:
         if not mine:
             sections.append(f"## {asked}\n\nNo good source was found for this part.")
             continue
-        text = ctx.ask(
-            f"{shield.RULE}\nWrite one section of a report on “{goal[:500]}”, answering: “{asked}”. 2 to 4 paragraphs, or "
-            "a list or table where that is clearer, in Markdown without headings. Cite every fact with its note's "
-            "number like [2]. Use only these notes; say where they disagree. Same language as the question.\n\n"
-            + shield.wrap(mine, "notes from web pages")[0])
+        try:
+            text = patient.ask(
+                f"{shield.RULE}\nWrite one section of a report on “{goal[:500]}”, answering: “{asked}”. 2 to 4 paragraphs, or "
+                "a list or table where that is clearer, in Markdown without headings. Cite every fact with its note's "
+                "number like [2]. Use only these notes; say where they disagree. Same language as the question.\n\n"
+                + shield.wrap(mine, "notes from web pages")[0])
+        except NoAnswer:
+            # The pages were read; what they said is worth more than nothing.
+            text = ("The AI services were busy and couldn't write this part. These are the notes from the pages:\n\n"
+                    + "\n".join(f"- {line}" for line in mine.splitlines()))
         sections.append(f"## {asked}\n\n" + re.sub(r"^#{1,2}\s", "### ", text.strip(), flags=re.M))
     ctx.step(3, "done", f"{len(sections)} section(s)")
 
@@ -166,9 +190,15 @@ def run(ctx: "cowork.Context") -> str:
     conclusion = ours("report", dive, conclude + shield.wrap(
         notes()[:NOTES_FOR_OURS - len(conclude)], "notes from web pages")[0])
     concluded = conclusion is not None
+    nobody = False
     if not concluded:
-        conclusion = ctx.ask(conclude + shield.wrap(notes(), "notes from web pages")[0])
-    summary, _, bottom = re.sub(r"^\s*#+\s*Summary\s*", "", conclusion, flags=re.I).partition("## Bottom line")
+        try:
+            conclusion = patient.ask(conclude + shield.wrap(notes(), "notes from web pages")[0])
+        except NoAnswer:
+            conclusion, nobody = "No model could write a conclusion this time. The sections below are complete.", True
+    halves = re.split(r"^\s*#+\s*Bottom line\s*:?\s*$", re.sub(r"^\s*#+\s*Summary\s*:?\s*", "", conclusion, flags=re.I),
+                      maxsplit=1, flags=re.I | re.M)
+    summary, bottom = halves[0], halves[1] if len(halves) > 1 else ""
     ctx.step(4, "done")
 
     who = {(True, True): "JARVIS 2.5 Lite planned this Deep Dive and wrote its conclusion.",
@@ -178,6 +208,9 @@ def run(ctx: "cowork.Context") -> str:
                           "its conclusion.",
            (False, False): "The free models planned this Deep Dive. The free models wrote the conclusion too, because our "
                            "model couldn't answer then."}[planned, concluded]
+    if nobody:
+        who = ("JARVIS 2.5 Lite planned this Deep Dive." if planned else "The free models planned this Deep Dive.") + \
+            " No model answered when the conclusion was due."
     report = "\n\n".join(
         [f"# {title}", "## Summary", summary.strip(), *sections]
         + (["## Bottom line", bottom.strip()] if bottom.strip() else [])

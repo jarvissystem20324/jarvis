@@ -320,8 +320,9 @@ class Brain:
             return str(exc)
 
     def ask_or_raise(self, prompt: str, image_b64: str | None = None, targets: tuple[tuple[str, str], ...] = (),
-                     target_timeout: float | None = None) -> str:
-        """ask_once for what is saved or read out: no answer is NoAnswer, never an error that looks like one."""
+                     target_timeout: float | None = None, only: bool = False) -> str:
+        """ask_once for what is saved or read out: no answer is NoAnswer, never an error that looks like one.
+        `only`: nobody but `targets` may get this, because that is what the user agreed to."""
         if image_b64:
             kind = "jpeg" if image_b64.startswith("/9j/") else "png"
             content = [
@@ -337,7 +338,7 @@ class Brain:
 
         reply, error = self._chat_over_chain(
             messages, vision=bool(image_b64),
-            targets=targets, target_timeout=target_timeout,
+            targets=targets, target_timeout=target_timeout, **({"only": True} if only else {}),
         )
         if reply is None:
             raise NoAnswer(error or "No AI provider is configured.")
@@ -371,6 +372,7 @@ class Brain:
         on_chunk: Callable[[str | None], None] | None = None,
         targets: tuple[tuple[str, str], ...] = (),
         target_timeout: float | None = None,
+        only: bool = False,
     ) -> tuple[str | None, str | None]:
         # 10.0.2: every model, whichever provider, gets the content rules, and
         # what it streams back has swearing masked before it reaches the screen.
@@ -397,7 +399,7 @@ class Brain:
         self.last_redaction = redactor
 
         chain = self._chain(vision=vision)
-        if not chain:
+        if not chain and not only:
             if vision and self._chain():
                 return None, (
                     "None of your configured providers can see images.\n"
@@ -414,6 +416,11 @@ class Brain:
         attempts = self._attempts(
             chain, vision=vision, extra=targets, extra_timeout=target_timeout
         )
+        if only:
+            attempts = [a for a in attempts if (a[0].name, a[1]) in targets]
+            if not attempts:
+                return None, ("This needs a free Gemini or NVIDIA key, and one of them has to be reachable. Add one in "
+                              "Settings: https://aistudio.google.com/apikey")
         problems: list[str] = []
         shown = False
         for provider, model, timeout, is_preferred in attempts:
