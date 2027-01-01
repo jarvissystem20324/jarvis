@@ -44,11 +44,11 @@ from . import apps, kit, library, providers, security, shield
 from .config import IS_WINDOWS
 
 KINDS = ("folder", "inbox", "form", "research", "general", "scratch", "install", "browse", "slides", "website",
-         "project", "photo")
+         "project", "photo", "deepdive")
 KIND_LABELS = {"folder": "Folder report", "inbox": "Inbox triage", "form": "Form filler",
                "research": "Research", "general": "Job", "scratch": "Scratch game", "install": "Install",
                "browse": "Web search", "slides": "Presentation", "website": "Website", "project": "Coding project",
-               "photo": "Photos from the phone"}
+               "photo": "Photos from the phone", "deepdive": "Deep Dive"}
 
 PLANNER = (("groq", "openai/gpt-oss-120b"),)
 MAX_FILES = 120
@@ -203,6 +203,8 @@ _WEBSITE = re.compile(rf"{_MAKE}\W+(?:\w+\W+){{0,5}}?{_SITE}|{_SITE_TR}(?:\W+\w+
 
 def detect_kind(goal: str) -> str:
     text = goal or ""
+    if re.match(r"\s*/?deep[\s-]?dive\b", text, re.I):
+        return "deepdive"
     if _SCRATCH.search(text):
         making = re.search(r"\b(game|project|make|build|create|code|program|oyun\w*|yap\w*)\b", text, re.I)
         return "install" if _INSTALL.search(text) and not making else "scratch"
@@ -630,14 +632,14 @@ def write_sheet(title: str, columns: list[str], rows: list[tuple[Path, dict]], f
     return path
 
 
-def save_markdown(markdown: str, title: str) -> list[Path]:
+def save_markdown(markdown: str, title: str, formats: tuple[str, ...] = ("docx",)) -> list[Path]:
     from . import writer
 
     text = writer.clean_markdown(markdown or "")
     if not text.startswith("#"):
         text = f"# {title}\n\n{text}"
     try:
-        return writer.save(text, ("docx",))
+        return writer.save(text, formats)
     except writer.WriterError:
         path = out_path(title, ".md")
         path.write_text(text, encoding="utf-8")
@@ -1123,10 +1125,16 @@ def run_photo(ctx: Context) -> str:
     return photojob.run(ctx)
 
 
+def run_deepdive(ctx: Context) -> str:
+    from . import deepdive
+
+    return deepdive.run(ctx)
+
+
 RUNNERS = {"folder": run_folder, "inbox": run_inbox, "form": run_form, "research": run_research,
            "general": run_general, "scratch": run_scratch, "install": run_install, "browse": run_browse,
            "slides": run_slides, "website": run_website, "project": run_project,
-           "photo": run_photo}
+           "photo": run_photo, "deepdive": run_deepdive}
 
 
 # --- the manager ------------------------------------------------------------------------------

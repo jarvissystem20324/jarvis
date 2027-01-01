@@ -268,6 +268,7 @@ def test_the_plan_in_words():
     assert "12,500 of 20,000 tokens left today" in free
     pro = coder25.plan_text({**base, "tier": "pro", "chat_limit": 10, "model": "JARVIS 2.5 Coder", "pro_until": None})
     assert pro.startswith("Plan: Pro, a gift\n") and "10 questions" in pro
+    assert "Deep Dive: 2 a day" in pro and "Deep Dive" not in free
     assert "coming soon" in coder25.plan_text({**base, "tier": "free", "ready": False})
     assert "turn on usage sharing" in coder25.plan_text({**base, "tier": "free", "sharing": False})
     assert coder25.plan_text({}) == ""

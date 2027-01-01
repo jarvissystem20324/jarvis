@@ -702,6 +702,11 @@ class Account:
         """{'remaining', 'limit', 'resets_at', 'admin'} without using a request (and without the model)."""
         return self._beta25_call({"action": "status"}, timeout=20)
 
+    def ask_deepdive(self, step: str, dive: str, messages: list[dict]) -> dict:
+        """17.0: one of the two steps our model does in a Deep Dive ("plan" or "report"): {'reply', 'remaining',
+        'limit'}. The free models can do them too, so this doesn't switch servers either."""
+        return self._model_call("beta25", {"mode": "deepdive", "step": step, "dive": dive, "messages": messages}, 170)
+
     # The coding agent has the normal models behind it, so a slow answer here must not make the whole
     # account switch servers: these two calls don't fail over.
     def ask_coder(self, prompt: str, kind: str = "file") -> dict:

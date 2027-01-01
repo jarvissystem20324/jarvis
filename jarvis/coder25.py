@@ -180,6 +180,8 @@ def plan_text(status: dict) -> str:
             last = datetime.fromisoformat(str(status["boost_until"]).replace("Z", "+00:00")).timestamp() - 60
             head += f" · double usage until {day(datetime.fromtimestamp(last).astimezone().isoformat())}"
     lines = [head, f"JARVIS 2.5 Lite: {status.get('chat_limit', 2)} questions every 2 hours"]
+    if tier in {"pro", "admin"}:
+        lines.append("Deep Dive: 2 a day")
     limit, left = int(status.get("limit") or 0), int(status.get("remaining") or 0)
     if not status.get("ready"):
         lines.append(f"Coding agent: {status.get('model')} is coming soon; the normal free models do the work for now")

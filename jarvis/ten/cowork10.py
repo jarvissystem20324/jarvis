@@ -41,6 +41,24 @@ class CoworkCommands:
                 "It runs in the background; follow it in the Cowork panel beside the chat. "
                 f"/cowork stop {job.id} stops it.")
 
+    @command("deepdive", group=G, usage="/deepdive <question>",
+             help="a long report with numbered sources, from up to 18 web pages; for JARVIS Pro accounts, 2 a day",
+             title="Deep Dive", icon="🤿", page="today",
+             fields=(field("question", "long", "What do you want to know?",
+                           hint="Is solar power worth it for a school in Istanbul?"),),
+             keywords="research report sources pro in depth")
+    def deepdive_cmd(self, args: str, routed: bool = False):
+        question = args.strip()
+        if not question:
+            return "Usage: /deepdive <question>\nA long report with sources, from up to 18 web pages. For JARVIS Pro accounts."
+        try:
+            job = cowork.manager.start(question, kind="deepdive")
+        except cowork.JobError as exc:
+            return str(exc)
+        return (f"🤿 Deep Dive #{job.id} started: {question[:120]}\n"
+                "It takes a few minutes and runs in the background; follow it in the Cowork panel beside the chat. "
+                f"/cowork stop {job.id} stops it.")
+
     def _cowork_show(self, job_id: int) -> str:
         job = cowork.manager.get(job_id)
         if job is None:
