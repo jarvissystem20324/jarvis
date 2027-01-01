@@ -6,6 +6,7 @@
 
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math';
 
 import 'package:path_provider/path_provider.dart';
 
@@ -66,15 +67,48 @@ class PcLink {
   PcLink(this.account);
   final Account account;
 
-  Future<String?> findPc() => account.findPc();
+  Future<PcHere?> findPc() => account.findPc();
+
+  // Photos travel as file-90 … file-92, before the job; the PC's own files start at file-0 (jarvis/photojob.py).
+  static const _firstPhoto = 90, mostPhotos = 3, _piece = 1000000, _photoLimit = 6000000;
+  static const oldPc = 'Update JARVIS on your PC to 17.0 or newer to send photos to it.';
 
   /// Send a job. [project]: for the coding agent, on the project that is open in JARVIS.
-  Future<PcJob> send(String goal, {bool project = false}) async {
+  Future<PcJob> send(String goal, {bool project = false, List<File> photos = const []}) async {
     final id = 'j${randomBytes(16).map((b) => b.toRadixString(16).padLeft(2, '0')).join()}';
-    await account.linkPush(id, 'job', {
-      'v': 1, 'goal': goal, 'kind': project ? 'project' : 'auto', 'at': DateTime.now().millisecondsSinceEpoch / 1000,
-    });
-    return PcJob(id, goal);
+    final listed = <Map<String, int>>[];
+    if (photos.isNotEmpty) {
+      if (!((await findPc())?.photos ?? false)) throw Exception(oldPc);
+      for (final (i, photo) in photos.indexed) {
+        final size = await photo.length();
+        if (size > _photoLimit) throw Exception('This photo is too big to send. Take it again, or choose another.');
+        listed.add({'index': _firstPhoto + i, 'parts': (size / _piece).ceil(), 'size': size});
+      }
+    }
+    final server = account.serverName;
+    try {
+      for (final (i, photo) in photos.indexed) {
+        final bytes = await photo.readAsBytes();
+        for (var n = 0; n < listed[i]['parts']!; n++) {
+          final piece = bytes.sublist(n * _piece, min((n + 1) * _piece, bytes.length));
+          await account.linkPush(id, 'file-${_firstPhoto + i}-$n', {'data': base64Encode(piece)});
+        }
+      }
+      // The pieces and the job have to be on the same server.
+      if (photos.isNotEmpty && account.serverName != server) throw Exception('The connection changed while sending. Try again.');
+      await account.linkPush(id, 'job', {
+        'v': 1, 'goal': goal, 'kind': project ? 'project' : 'auto', 'at': DateTime.now().millisecondsSinceEpoch / 1000,
+        if (listed.isNotEmpty) 'photos': listed,
+      });
+    } catch (_) {
+      if (photos.isNotEmpty) {
+        try {
+          await account.linkDelete(id);
+        } catch (_) {/* they are deleted after a day anyway */}
+      }
+      rethrow;
+    }
+    return PcJob(id, goal.isEmpty ? 'Type up my photos' : goal);
   }
 
   /// Every job of the last day, newest first.

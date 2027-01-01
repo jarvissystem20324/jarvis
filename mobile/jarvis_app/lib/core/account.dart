@@ -38,6 +38,16 @@ const deleteNotNow = "Nothing was deleted: your account is on two JARVIS servers
 const deleteUnfinished = 'Your account is only partly deleted: one JARVIS server stopped answering. '
     'Delete it again in a few minutes to finish.';
 
+/// The PC that is on. [photos]: its JARVIS (17.0 or newer) can take photos with a job.
+class PcHere {
+  PcHere(this.name, {this.photos = false});
+  final String name;
+  final bool photos;
+
+  factory PcHere.fromRow(Map row) => PcHere('${row['name'] ?? 'Your PC'}',
+      photos: row['can'] is List && (row['can'] as List).contains('photo'));
+}
+
 class Account {
   /// [apis]: one Supabase per server name, main server first.
   Account(this.apis, this.state);
@@ -378,6 +388,11 @@ class Account {
   // A sync and the PC screen both use the saved sign-in: one at a time, or the one that saves last
   // would keep a sign-in the server has already replaced.
   static Future<void> _last = Future.value();
+
+  /// For tests: every screen test has its own clock, and can't wait for a request made under another one.
+  @visibleForTesting
+  static void newQueue() => _last = Future.value();
+
   static Future<T> _alone<T>(Future<T> Function() work) {
     final result = _last.then((_) => work());
     _last = result.then((_) {}, onError: (_) {});
@@ -423,11 +438,11 @@ class Account {
 
   /// The name of the PC that is on right now, or null. The PC may be on the other server: look there too, and
   /// stay on the one where it is.
-  Future<String?> findPc() => _link(() async {
+  Future<PcHere?> findPc() => _link(() async {
         final here = await _pcHere();
         if (here != null || !backupReady) return here;
         if (!switchServer()) return null;
-        String? there;
+        PcHere? there;
         try {
           await _fresh();
           there = await _pcHere();
@@ -439,9 +454,9 @@ class Account {
         return there;
       });
 
-  Future<String?> _pcHere() async {
+  Future<PcHere?> _pcHere() async {
     for (final row in await _linkRows(['here'], 'pc')) {
-      if ((row['age'] as num) <= pcGoneSeconds) return '${(row['payload'] as Map)['name'] ?? 'Your PC'}';
+      if ((row['age'] as num) <= pcGoneSeconds) return PcHere.fromRow(row['payload'] as Map);
     }
     return null;
   }

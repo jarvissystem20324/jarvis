@@ -1,6 +1,8 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <!-- To reach the AI providers and the JARVIS account server. -->
     <uses-permission android:name="android.permission.INTERNET"/>
+    <!-- 17.0: to say a job for the PC. Asked for the first time the microphone is tapped. -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO"/>
     <application
         android:label="JARVIS"
         android:name="${applicationName}"
@@ -39,6 +41,9 @@
 
          In particular, this is used by the Flutter engine in io.flutter.plugin.text.ProcessTextPlugin. -->
     <queries>
+        <intent>
+            <action android:name="android.speech.RecognitionService"/>
+        </intent>
         <intent>
             <action android:name="android.intent.action.PROCESS_TEXT"/>
             <data android:mimeType="text/plain"/>

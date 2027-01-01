@@ -1,19 +1,24 @@
 // "Do it on my PC": write a job, watch it, answer its questions, get the files.
 
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:image_picker/image_picker.dart';
 import 'package:share_plus/share_plus.dart';
 
 import '../core/account.dart';
 import '../core/pclink.dart';
+import '../core/speech.dart';
 import '../core/supabase.dart';
 import 'theme.dart';
 
 class PcScreen extends StatefulWidget {
-  const PcScreen({super.key, this.goal = '', this.link});
+  const PcScreen({super.key, this.goal = '', this.link, this.speech, this.pickPhoto});
   final String goal;
-  final PcLink? link; // for tests
+  final PcLink? link; // for tests, like the next two
+  final Speech? speech;
+  final Future<File?> Function(bool camera)? pickPhoto;
 
   @override
   State<PcScreen> createState() => _PcScreenState();
@@ -23,7 +28,11 @@ class _PcScreenState extends State<PcScreen> with WidgetsBindingObserver {
   late final _input = TextEditingController(text: widget.goal);
   PcLink? _link;
   List<PcJob> _jobs = [];
-  String? _pc;
+  PcHere? _pc;
+  late final Speech _speech = widget.speech ?? PhoneSpeech();
+  bool _listening = false;
+  late bool _turkish = WidgetsBinding.instance.platformDispatcher.locale.languageCode == 'tr';
+  List<File> _photos = [];
   bool _loading = true, _signedIn = true, _sending = false, _project = false, _sent = false;
   String _error = '';
   Timer? _timer;
@@ -42,6 +51,7 @@ class _PcScreenState extends State<PcScreen> with WidgetsBindingObserver {
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _timer?.cancel();
+    if (_listening) unawaited(_speech.stop());
     _input.dispose();
     super.dispose();
   }
@@ -58,6 +68,7 @@ class _PcScreenState extends State<PcScreen> with WidgetsBindingObserver {
 
   Future<void> _start() async {
     _link = widget.link ?? PcLink(await Account.load());
+    unawaited(_lostPhoto());
     await _reload();
   }
 
@@ -128,18 +139,84 @@ class _PcScreenState extends State<PcScreen> with WidgetsBindingObserver {
 
   Future<void> _send() async {
     final goal = _input.text.trim();
-    if (goal.isEmpty || _sending) return;
+    if ((goal.isEmpty && _photos.isEmpty) || _sending || _listening) return;
     setState(() {
       _sending = true;
       _error = '';
     });
     await _try(() async {
-      final job = await _link!.send(goal, project: _project);
+      final job = await _link!.send(goal, project: _project && _photos.isEmpty, photos: _photos);
       _sent = true;
+      if (!mounted) return;
       _input.clear();
-      if (mounted) setState(() => _jobs = [job, ..._jobs]);
+      setState(() {
+        _jobs = [job, ..._jobs];
+        _photos = [];
+      });
     });
     if (mounted) setState(() => _sending = false);
+  }
+
+  /// Writes what is said into the box, after what is there already. Nothing is sent by itself.
+  Future<void> _speak() async {
+    if (_listening) return _speech.stop();
+    final before = _input.text.trimRight();
+    void write(String words) {
+      if (mounted && words.isNotEmpty) {
+        final text = before.isEmpty ? words : '$before $words';
+        _input.value = TextEditingValue(text: text, selection: TextSelection.collapsed(offset: text.length));
+      }
+    }
+
+    setState(() {
+      _listening = true;
+      _error = '';
+    });
+    try {
+      write(await _speech.listen(turkish: _turkish, heard: write));
+    } catch (e) {
+      if (mounted) setState(() => _error = e is SpeechProblem ? e.message : speechWords(''));
+    } finally {
+      if (mounted) setState(() => _listening = false);
+    }
+  }
+
+  Future<void> _addPhoto() async {
+    if (!(_pc?.photos ?? false)) {
+      setState(() => _error = _pc == null ? 'Connect your PC first.' : PcLink.oldPc);
+      return;
+    }
+    final camera = await showModalBottomSheet<bool>(
+      context: context,
+      builder: (sheet) => SafeArea(
+        child: Column(mainAxisSize: MainAxisSize.min, children: [
+          ListTile(leading: const Icon(Icons.photo_camera, color: accent), title: const Text('Take a photo'),
+              onTap: () => Navigator.pop(sheet, true)),
+          ListTile(leading: const Icon(Icons.photo_library, color: accent), title: const Text('Choose from my photos'),
+              onTap: () => Navigator.pop(sheet, false)),
+        ]),
+      ),
+    );
+    if (camera == null) return;
+    await _try(() async {
+      final photo = await (widget.pickPhoto ?? _pick)(camera);
+      if (photo != null && mounted && _photos.length < PcLink.mostPhotos) setState(() => _photos = [..._photos, photo]);
+    });
+  }
+
+  static Future<File?> _pick(bool camera) async {
+    final found = await ImagePicker().pickImage(source: camera ? ImageSource.camera : ImageSource.gallery,
+        maxWidth: 2000, maxHeight: 2000, imageQuality: 85);
+    return found == null ? null : File(found.path);
+  }
+
+  /// Android may close JARVIS while the camera is open, on a phone with little memory; the photo is not lost.
+  Future<void> _lostPhoto() async {
+    if (widget.pickPhoto != null || !Platform.isAndroid) return;
+    try {
+      final found = (await ImagePicker().retrieveLostData()).file;
+      if (found != null && mounted) setState(() => _photos = [..._photos, File(found.path)]);
+    } catch (_) {/* nothing was lost */}
   }
 
   Future<void> _answer(PcJob job, PcAsk ask, bool allow) async {
@@ -208,7 +285,7 @@ class _PcScreenState extends State<PcScreen> with WidgetsBindingObserver {
       return Row(children: [
         const Icon(Icons.circle, size: 11, color: Color(0xFF22C55E)),
         const SizedBox(width: 8),
-        Expanded(child: Text('$_pc is ready', style: const TextStyle(fontWeight: FontWeight.bold))),
+        Expanded(child: Text('${_pc!.name} is ready', style: const TextStyle(fontWeight: FontWeight.bold))),
       ]);
     }
     return Container(
@@ -229,10 +306,59 @@ class _PcScreenState extends State<PcScreen> with WidgetsBindingObserver {
           maxLines: 6,
           maxLength: 4000,
           onChanged: (_) => setState(() {}),
-          decoration: const InputDecoration(hintText: 'e.g. make a presentation about volcanoes', counterText: ''),
+          decoration: InputDecoration(counterText: '', hintText: _photos.isEmpty
+              ? 'e.g. make a presentation about volcanoes' : 'e.g. make a table of these (empty: type them up)'),
         ),
         const SizedBox(height: 6),
-        SwitchListTile(
+        Row(children: [
+          IconButton.filledTonal(
+            tooltip: _listening ? 'Stop listening' : 'Say it',
+            onPressed: _sending ? null : _speak,
+            icon: Icon(_listening ? Icons.stop : Icons.mic, color: _listening ? errorColor : accent),
+          ),
+          for (final (label, turkish) in [('TR', true), ('EN', false)])
+            TextButton(
+              style: TextButton.styleFrom(minimumSize: const Size(44, 40), padding: EdgeInsets.zero),
+              onPressed: _listening ? null : () => setState(() => _turkish = turkish),
+              child: Text(label, style: TextStyle(color: _turkish == turkish ? accent : muted,
+                  fontWeight: _turkish == turkish ? FontWeight.bold : FontWeight.normal)),
+            ),
+          if (_listening) const Flexible(child: Text('Listening…', style: TextStyle(color: errorColor))),
+          const Spacer(),
+          if (_photos.length < PcLink.mostPhotos)
+            IconButton.filledTonal(
+              tooltip: 'Add a photo',
+              onPressed: _sending ? null : _addPhoto,
+              icon: const Icon(Icons.photo_camera, color: accent),
+            ),
+        ]),
+        if (_photos.isNotEmpty)
+          Padding(
+            padding: const EdgeInsets.only(top: 8),
+            child: Wrap(spacing: 10, children: [
+              for (final photo in _photos)
+                Stack(children: [
+                  ClipRRect(
+                    borderRadius: BorderRadius.circular(12),
+                    child: Image.file(photo, width: 84, height: 84, fit: BoxFit.cover, cacheWidth: 252,
+                        errorBuilder: (context, error, stack) => Container(width: 84, height: 84, color: panel,
+                            child: const Icon(Icons.image_outlined, color: muted))),
+                  ),
+                  Positioned(
+                    right: 0, top: 0,
+                    child: IconButton(
+                      tooltip: 'Remove photo',
+                      visualDensity: VisualDensity.compact,
+                      style: IconButton.styleFrom(backgroundColor: Colors.black54),
+                      icon: const Icon(Icons.close, size: 16, color: Colors.white),
+                      onPressed: _sending ? null : () => setState(() => _photos = [for (final p in _photos) if (p != photo) p]),
+                    ),
+                  ),
+                ]),
+            ]),
+          ),
+        const SizedBox(height: 6),
+        if (_photos.isEmpty) SwitchListTile(
           contentPadding: EdgeInsets.zero,
           value: _project,
           onChanged: (v) => setState(() => _project = v),
@@ -243,7 +369,7 @@ class _PcScreenState extends State<PcScreen> with WidgetsBindingObserver {
         const SizedBox(height: 6),
         FilledButton.icon(
           key: const Key('pc-send'),
-          onPressed: _pc == null || _sending || _input.text.trim().isEmpty ? null : _send,
+          onPressed: _pc == null || _sending || _listening || (_input.text.trim().isEmpty && _photos.isEmpty) ? null : _send,
           icon: const Icon(Icons.send),
           label: Text(_sending ? 'Sending…' : 'Send to my PC'),
         ),

@@ -74,7 +74,7 @@ void main() {
     expect(await link.findPc(), isNull);
     expect(link.account.serverName, 'tokyo');
     await fromPc(ohio, 'pc', 'here', {'name': 'DESK'});
-    expect(await link.findPc(), 'DESK');
+    expect((await link.findPc())?.name, 'DESK');
     expect(link.account.serverName, 'ohio');
     ohio.rows['pc/here']!['age_seconds'] = pcGoneSeconds + 1;
     expect(await link.findPc(), isNull);
