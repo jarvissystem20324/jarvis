@@ -97,6 +97,13 @@ class FakeSupabase:
         return self.push([{"user_id": user_id, "kind": kind, "item_id": item_id, "ciphertext": "", "nonce": "",
                            "deleted": True}])
 
+    def push_new(self, rows):
+        return self.push([r for r in rows if (r["user_id"], r["kind"], r["item_id"]) not in self.items])
+
+    def push_edit(self, row, seen):
+        there = self.items.get((row["user_id"], row["kind"], row["item_id"]))
+        return self.push([row]) if there and there["updated_at"] == seen else []
+
     def push(self, rows):
         out = []
         for row in rows:
@@ -125,6 +132,10 @@ class FakeLocal:
 
     def delete(self, kind, item_id, at):
         self.chats.pop(item_id, None)
+
+    def receive(self, item_id, payload, synced):
+        self.chats[item_id] = payload
+        return account._digest(payload)
 
     def write(self, kind, item_id, payload):
         if kind == "chat":

@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import re
+import threading
 from datetime import datetime
 from pathlib import Path
 
@@ -33,6 +34,9 @@ DELETED_FILE = "deleted-chats.json"
 MAX_DELETED = 1000
 # Chats another device deleted while they were open here: {slug: messages}. Closing the window must not bring them back.
 _REMOVED: dict[str, list] = {}
+# 16.0.4: the open chat got messages from another device, and the window hasn't taken them yet: {slug}.
+_SYNCED: set[str] = set()
+_LOCK = threading.RLock()                      # the sync thread and the window write the same files
 
 
 def _chats_dir() -> Path:
@@ -85,7 +89,34 @@ def _path(name: str | None = None) -> Path:
             vault.write_bytes(target, legacy.read_bytes())
         except OSError:
             pass
+    if not target.exists():
+        # A chat from the phone or the website: its file has an id, not its name ("phone-1767…").
+        wanted = name or current_name()
+        known = _by_name()
+        return known.get(wanted) or next((p for n, p in known.items() if _slug(n) == _slug(wanted)), target)
     return target
+
+
+def _by_name(files: dict | None = None) -> dict[str, Path]:
+    """{the name a chat is listed under: its file}. Two chats with the same name become "Trip" and "Trip 2"."""
+    if files is None:
+        files = {}
+        for item in _chats_dir().glob("*.json"):
+            try:
+                files[item] = vault.read_json(item)
+            except (OSError, ValueError):
+                continue
+    named = [(p, str(d.get("name") or p.stem)) for p, d in files.items() if isinstance(d, dict)]
+    named.sort(key=lambda pair: (pair[0].stem != _slug(pair[1]), pair[0].stem))   # a file named after its chat is first
+    out: dict[str, Path] = {}
+    taken: set[str] = set()
+    for path, name in named:
+        unique, number = name, 2
+        while _slug(unique) in taken or (_slug(unique) != path.stem and (_chats_dir() / f"{_slug(unique)}.json").exists()):
+            unique, number = f"{name[:40]} {number}", number + 1
+        taken.add(_slug(unique))
+        out[unique] = path
+    return out
 
 
 def deleted_chats() -> dict[str, dict]:
@@ -140,16 +171,19 @@ def list_chats() -> list[dict]:
     """Every saved conversation, newest first."""
     _path()  # triggers the one-time migration
     out: list[dict] = []
+    files: dict[Path, dict] = {}
     for item in _chats_dir().glob("*.json"):
         try:
             data = vault.read_json(item)
         except (OSError, ValueError):
             continue
-        if not isinstance(data, dict):
-            continue
+        if isinstance(data, dict):
+            files[item] = data
+    for name, item in _by_name(files).items():
+        data = files[item]
         messages = data.get("messages")
         out.append({
-            "name": data.get("name") or item.stem,
+            "name": name,
             "slug": item.stem,
             "saved": str(data.get("saved") or ""),
             "exchanges": len(messages) // 2 if isinstance(messages, list) else 0,
@@ -163,7 +197,7 @@ def rename_chat(old: str, new: str) -> str:
     new = (new or "").strip()
     if not new:
         return "A conversation needs a name."
-    source = _chats_dir() / f"{_slug(old)}.json"
+    source = _path(old)
     target = _chats_dir() / f"{_slug(new)}.json"
     if target.exists() and target != source:
         return f"There is already a conversation called '{new}'."
@@ -184,7 +218,7 @@ def rename_chat(old: str, new: str) -> str:
 
 def chat_exists(name: str) -> bool:
     """Is there a saved conversation with this name (or one that shares its file)?"""
-    return (_chats_dir() / f"{_slug(name)}.json").exists()
+    return _path(name).exists()
 
 
 def free_name(name: str) -> str:
@@ -196,7 +230,7 @@ def free_name(name: str) -> str:
 
 
 def delete_chat(name: str) -> bool:
-    path = _chats_dir() / f"{_slug(name)}.json"
+    path = _path(name)
     if not path.exists():
         return False
     try:
@@ -214,9 +248,128 @@ def _same_chat(path: Path, payload: dict) -> bool:
     return isinstance(old, dict) and {**old, "saved": ""} == {**payload, "saved": ""}
 
 
+# --- 16.0.4: the same chat continued on more than one device -------------------------------------------
+
+def _turns(messages) -> list[list[dict]]:
+    """A question with its answer is one turn: they stay together when two devices' messages are joined."""
+    turns: list[list[dict]] = []
+    for message in messages if isinstance(messages, list) else []:
+        if not isinstance(message, dict):
+            continue
+        if message.get("role") == "user" or not turns:
+            turns.append([])
+        turns[-1].append(message)
+    return turns
+
+
+def _key(turn: list[dict]) -> tuple:
+    return tuple((str(m.get("role")), str(m.get("content"))) for m in turn)
+
+
+def _flat(turns) -> list[dict]:
+    return [message for turn in turns for message in turn]
+
+
+def join(mine: list[dict], theirs: list[dict]) -> list[dict]:
+    """Every turn of both, once. Theirs first; mine that they don't have go where they were, or at the end."""
+    a, b = _turns(mine), _turns(theirs)
+    left = [_key(t) for t in b]
+    out, run, at = list(b), [], 0
+    for turn in a:
+        key = _key(turn)
+        if key not in left:
+            run.append(turn)
+            continue
+        left.remove(key)
+        where = next((i for i in range(at, len(out)) if _key(out[i]) == key), None)
+        if where is None:
+            continue                           # both have it, in another order
+        out[where:where] = run
+        at, run = where + len(run) + 1, []
+    return _flat(out + run)
+
+
+def follow(mine: list[dict], theirs: list[dict]) -> list[dict]:
+    """Nothing changed here: take theirs, which may end differently (/retry). Only keep the old beginning that
+    Windows leaves out of long chats."""
+    a, b = _turns(mine), _turns(theirs)
+    keys = [_key(t) for t in a]
+    if not b:
+        return list(mine)
+    if _key(b[0]) in keys:
+        return _flat(a[:keys.index(_key(b[0]))] + b)
+    return join(mine, theirs) if {_key(t) for t in b} & set(keys) else _flat(a + b)
+
+
+def receive(slug: str, remote: dict, synced: str | None) -> str:
+    """Bring a chat from the account into this device's copy without losing a message.
+
+    `synced`: the digest of this chat when it was last the same here and there. Returns the digest to remember;
+    when it isn't this device's own, the sync sends the joined chat back up."""
+    from .account import _digest
+
+    with _LOCK:
+        path = _chats_dir() / f"{slug}.json"
+        try:
+            local = vault.read_json(path) if path.exists() else None
+        except (OSError, ValueError):
+            local = None
+        theirs_digest = _digest(remote)
+        mine = local.get("messages") if isinstance(local, dict) else None
+        if not isinstance(mine, list) or not mine:
+            result = remote
+        elif theirs_digest in (_digest(local), synced):
+            return theirs_digest               # the same, or nothing new there: what changed here goes up
+        else:
+            theirs = remote.get("messages") if isinstance(remote.get("messages"), list) else []
+            if _digest(local) == synced:
+                messages, newer = follow(mine, theirs), remote
+            elif theirs and not {_key(t) for t in _turns(mine)} & {_key(t) for t in _turns(theirs)}:
+                _set_apart(path, local)        # two different chats that happen to share a name, like "main"
+                messages, newer = theirs, remote
+            else:
+                messages = join(mine, theirs)
+                newer = local if str(local.get("saved") or "") > str(remote.get("saved") or "") else remote
+            older = remote if newer is local else local
+            result = {**newer, "messages": messages}
+            if newer is remote and path.exists():
+                for field in ("summary", "instructions"):
+                    result[field] = newer.get(field) or older.get(field) or ""
+        if result != local or not path.exists():
+            vault.write_json(path, result)
+            if _path().stem == slug:
+                _SYNCED.add(slug)
+        # Nothing here that they don't have, apart from the old beginning: no need to send it back.
+        theirs = remote.get("messages") if isinstance(remote.get("messages"), list) else []
+        known = result.get("messages") or []
+        same = all(result.get(k) == remote.get(k) for k in set(result) | set(remote) if k != "messages")
+        return _digest(result) if same and theirs and known[-len(theirs):] == theirs else theirs_digest
+
+
+def _set_apart(path: Path, local: dict) -> None:
+    """Keep this device's chat under a name of its own."""
+    was_open = _path() == path
+    name = free_name(f"{str(local.get('name') or path.stem)[:36]} (this PC)")
+    vault.write_json(_chats_dir() / f"{_slug(name)}.json", {**local, "name": name})
+    path.unlink(missing_ok=True)
+    if was_open:
+        set_current(name)
+
+
+def changed_elsewhere() -> bool:
+    """Did the open chat get messages from another device that the window doesn't show yet?"""
+    return bool(_SYNCED) and _path().stem in _SYNCED
+
+
+def taken() -> None:
+    """The window now has what is on disk."""
+    _SYNCED.discard(_path().stem)
+
+
 def save(messages: list[dict], mode: str = "", code_mode: bool = False,
          name: str | None = None, summary: str = "", instructions: str = "") -> None:
     """Write the conversation. Best effort — never interrupts the app."""
+    locked = False
     try:
         payload = {
             "name": name or current_name(),
@@ -229,7 +382,14 @@ def save(messages: list[dict], mode: str = "", code_mode: bool = False,
             "instructions": instructions,
             "messages": messages[-MAX_SAVED_MESSAGES:],
         }
+        _LOCK.acquire()
+        locked = True
         path = _path(name)
+        if path.stem in _SYNCED and path.exists():
+            # Another device added messages that this window hasn't taken yet.
+            disk = vault.read_json(path)
+            payload["messages"] = join(payload["messages"], disk.get("messages"))[-MAX_SAVED_MESSAGES:]
+            payload["summary"] = payload["summary"] or str(disk.get("summary") or "")
         if path.stem in _REMOVED:
             if _REMOVED[path.stem] == payload["messages"]:
                 return                          # deleted on another device, and nothing new was said here
@@ -240,6 +400,9 @@ def save(messages: list[dict], mode: str = "", code_mode: bool = False,
         vault.write_json(path, payload)
     except (OSError, TypeError, ValueError):
         pass
+    finally:
+        if locked:
+            _LOCK.release()
 
 
 def load(name: str | None = None) -> tuple[list[dict], str, bool]:

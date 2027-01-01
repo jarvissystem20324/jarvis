@@ -2,11 +2,13 @@
 // clean text, like the desktop's Modern look. Chats are listed in the drawer.
 
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:flutter/material.dart';
 
 import '../core/account.dart';
 import '../core/ai.dart';
+import '../core/join.dart';
 import '../core/store.dart';
 import '../core/updates.dart';
 import 'images_screen.dart';
@@ -22,19 +24,21 @@ class ChatScreen extends StatefulWidget {
   State<ChatScreen> createState() => _ChatScreenState();
 }
 
-class _ChatScreenState extends State<ChatScreen> {
+class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   final _input = TextEditingController();
   final _scroll = ScrollController();
   List<Map<String, dynamic>> _chats = [];
   String _chatId = 'phone-${DateTime.now().millisecondsSinceEpoch}';
   List<Map<String, String>> _messages = [];
   Mode _mode = modes[1];
-  bool _busy = false;
+  Map<String, dynamic> _meta = {}; // the open chat as it was saved: its name, summary…
+  bool _busy = false, _syncing = false, _syncAgain = false;
   String _status = '';
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _loadChats();
     _autoSync();
     _checkUpdate();
@@ -63,24 +67,67 @@ class _ChatScreenState extends State<ChatScreen> {
   }
 
   Future<void> _autoSync() async {
-    final account = await Account.load();
-    if (!account.signedIn) return;
+    if (_syncing) {
+      _syncAgain = true;
+      return;
+    }
+    _syncing = true;
     try {
+      final account = await Account.load();
+      if (!account.signedIn) return;
       final (pulled, pushed) = await account.sync();
       if (mounted && pulled + pushed > 0) setState(() => _status = 'Synced: $pulled in, $pushed up');
       await _loadChats();
-    } catch (_) {/* quietly: the next start tries again */}
+      await _showSynced();
+    } catch (_) {/* quietly: the next round tries again */
+    } finally {
+      _syncing = false;
+      if (_syncAgain && mounted) {
+        _syncAgain = false;
+        unawaited(_autoSync());
+      }
+    }
   }
 
-  void _open(Map<String, dynamic> chat) {
-    final raw = (chat['messages'] as List? ?? []);
+  /// Messages another device added to the open chat — never in the middle of an answer.
+  Future<void> _showSynced() async {
+    final id = _chatId, chat = await Store.readChat(id);
+    final deleted = chat == null && (await Store.deletedChats()).containsKey(id);
+    if (!mounted || _busy || id != _chatId || _messages.isEmpty) return;
+    if (deleted) return _newChat(); // on another device
+    if (chat == null) return; // new, and about to be saved
+    final fresh = _clean(chat['messages']);
+    if (jsonEncode(fresh) == jsonEncode(_messages)) return;
     setState(() {
-      _chatId = '${chat['_id']}';
-      _messages = [
-        for (final m in raw)
+      _messages = fresh;
+      _meta = chat;
+    });
+    _toBottom();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) _autoSync(); // back in the app: what did the PC do meanwhile?
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  static List<Map<String, String>> _clean(Object? raw) => [
+        for (final m in raw is List ? raw : const [])
           if (m is Map && (m['role'] == 'user' || m['role'] == 'assistant') && m['content'] is String)
             {'role': '${m['role']}', 'content': '${m['content']}'}
       ];
+
+  void _open(Map<String, dynamic> chat) {
+    if (_busy) return; // the answer on its way belongs to the chat that is open
+    setState(() {
+      _chatId = '${chat['_id']}';
+      _meta = chat;
+      _messages = _clean(chat['messages']);
     });
     Navigator.pop(context);
     _toBottom();
@@ -118,18 +165,24 @@ class _ChatScreenState extends State<ChatScreen> {
     setState(() {
       _chatId = 'phone-${DateTime.now().millisecondsSinceEpoch}';
       _messages = [];
+      _meta = {};
     });
   }
 
   Future<void> _save() async {
-    final title = _messages.isEmpty ? 'New chat' : _messages.first['content']!;
-    await Store.writeChat(_chatId, {
-      'name': title.length > 40 ? '${title.substring(0, 40)}…' : title,
+    final id = _chatId, said = [..._messages], meta = {..._meta};
+    final title = said.isEmpty ? 'New chat' : said.first['content']!;
+    final short = title.length > 40 ? '${title.substring(0, 40)}…' : title;
+    // A chat from the PC keeps its name, mode, summary and instructions; what came by sync meanwhile is joined.
+    final disk = await Store.readChat(id);
+    await Store.writeChat(id, {
+      'name': short, 'mode': _mode.id, 'code_mode': false, 'summary': '', 'instructions': '',
+      ...(disk ?? meta),
       'saved': DateTime.now().toIso8601String().substring(0, 19),
-      'mode': _mode.id, 'code_mode': false, 'summary': '', 'instructions': '',
-      'messages': _messages,
+      'messages': join(said, disk?['messages']),
     });
     await _loadChats();
+    unawaited(_autoSync());
   }
 
   void _toBottom() => WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -208,6 +261,7 @@ class _ChatScreenState extends State<ChatScreen> {
                 leading: const Icon(Icons.add, color: accent),
                 title: const Text('New chat'),
                 onTap: () {
+                  if (_busy) return;
                   _newChat();
                   Navigator.pop(context);
                 },

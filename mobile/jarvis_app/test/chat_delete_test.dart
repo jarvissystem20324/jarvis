@@ -23,12 +23,22 @@ class Rows extends FakeServer {
         for (final r in items.values) if ('${r['updated_at']}'.compareTo(since) > 0) Map.of(r)
       ]..sort((a, b) => '${a['updated_at']}'.compareTo('${b['updated_at']}'));
 
+  bool rule = false; // the server rule from 16.0.4: a changed row gets a new updated_at
+
+  @override
+  Future<List<Map<String, dynamic>>> pushNew(List<Map<String, dynamic>> rows) =>
+      push([for (final r in rows) if (!items.containsKey('${r['kind']}:${r['item_id']}')) r]);
+
+  @override
+  Future<List<Map<String, dynamic>>> pushEdit(Map<String, dynamic> row, String seen) async =>
+      items['${row['kind']}:${row['item_id']}']?['updated_at'] == seen ? push([row]) : [];
+
   @override
   Future<List<Map<String, dynamic>>> push(List<Map<String, dynamic>> rows) async => [
         for (final r in rows)
           items['${r['kind']}:${r['item_id']}'] = {
             ...r,
-            'updated_at': items['${r['kind']}:${r['item_id']}']?['updated_at'] ??
+            'updated_at': (rule ? null : items['${r['kind']}:${r['item_id']}']?['updated_at']) ??
                 '2026-12-31T00:00:${(++clock).toString().padLeft(4, '0')}',
           }
       ];

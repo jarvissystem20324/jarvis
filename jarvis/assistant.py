@@ -1578,9 +1578,22 @@ class Jarvis(Everyday, Extras, Toolkit, Eight):
             instructions=self.brain.instructions,
         )
 
+    def take_synced(self) -> bool:
+        """Bring messages from another device into the open chat. True when there were any."""
+        if security.privacy.on or not history.changed_elsewhere():
+            return False
+        self.save_history()                     # joins what is here with what came
+        messages, _mode, _code = history.load()
+        if messages:
+            self.brain.history = messages
+            self.brain.summary = history.load_summary()
+        history.taken()
+        return bool(messages)
+
     def restore_history(self) -> str:
         """Reload the previous conversation. Returns a note, or ''."""
         messages, mode, code_mode = history.load()
+        history.taken()
         if not messages:
             self.brain.clear_history()
             return ""

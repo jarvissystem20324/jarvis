@@ -102,6 +102,23 @@ class Supabase {
     return [for (final r in rows) Map<String, dynamic>.from(r)];
   }
 
+  /// Add rows that aren't there yet. Returns only the ones that were added.
+  Future<List<Map<String, dynamic>>> pushNew(List<Map<String, dynamic>> rows) async {
+    if (rows.isEmpty) return [];
+    final out = await _call('POST', '/rest/v1/vault_items',
+        body: rows, prefer: 'resolution=ignore-duplicates,return=representation') as List? ?? [];
+    return [for (final r in out) Map<String, dynamic>.from(r)];
+  }
+
+  /// Change a row, but only the version this phone has read. Empty when another device was faster.
+  Future<List<Map<String, dynamic>>> pushEdit(Map<String, dynamic> row, String seen) async {
+    final out = await _call('PATCH', '/rest/v1/vault_items?user_id=eq.${row['user_id']}&kind=eq.${row['kind']}'
+        '&item_id=eq.${Uri.encodeComponent('${row['item_id']}')}&updated_at=eq.${Uri.encodeComponent(seen)}',
+        body: {'ciphertext': row['ciphertext'], 'nonce': row['nonce'], 'deleted': row['deleted']},
+        prefer: 'return=representation') as List? ?? [];
+    return [for (final r in out) Map<String, dynamic>.from(r)];
+  }
+
   Future<List<Map<String, dynamic>>> push(List<Map<String, dynamic>> rows) async {
     if (rows.isEmpty) return [];
     final out = await _call('POST', '/rest/v1/vault_items',

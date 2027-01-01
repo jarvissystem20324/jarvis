@@ -268,6 +268,19 @@ class Supabase:
         return self.push([{"user_id": user_id, "kind": kind, "item_id": item_id, "ciphertext": "", "nonce": "",
                            "deleted": True}])
 
+    def push_new(self, rows: list[dict]) -> list[dict]:
+        """Add rows that aren't there yet. Returns only the ones that were added."""
+        return self._call("POST", "/rest/v1/vault_items", rows,
+                          prefer="resolution=ignore-duplicates,return=representation") or [] if rows else []
+
+    def push_edit(self, row: dict, seen: str) -> list[dict]:
+        """Change a row, but only the version this device has read. [] when another device was faster."""
+        quote = lambda value: urllib.request.quote(value, safe="")      # noqa: E731
+        return self._call("PATCH", f"/rest/v1/vault_items?user_id=eq.{row['user_id']}&kind=eq.{row['kind']}"
+                          f"&item_id=eq.{quote(row['item_id'])}&updated_at=eq.{quote(seen)}",
+                          {k: row[k] for k in ("ciphertext", "nonce", "deleted")},
+                          prefer="return=representation") or []
+
     def push(self, rows: list[dict]) -> list[dict]:
         if not rows:
             return []
@@ -301,7 +314,7 @@ SERVERS = {
 PRIMARY = "tokyo"
 LABELS = {"tokyo": "Tokyo", "ohio": "Ohio (backup)", "custom": "your own server"}
 # What one server's session is made of; the other server's is kept in state["mirror"].
-SESSION_FIELDS = ("user_id", "access_token", "refresh_token", "expires_at", "last_pull", "hashes")
+SESSION_FIELDS = ("user_id", "access_token", "refresh_token", "expires_at", "last_pull", "hashes", "seen", "resynced")
 MIRROR_RETRY_SECONDS = 3600
 
 
@@ -873,59 +886,85 @@ class Account:
         if not self.signed_in:
             raise AccountError("Sign in to sync.")
         self.ensure_fresh()
-        key = unb64(self.state["data_key"])
-        hashes = self.state.setdefault("hashes", {})
         pulled = pushed = 0
-        incoming = self._api().pull(self.state.get("last_pull", ""))
+        for _ in range(3):
+            got, sent, clash = self._round(local)
+            pulled, pushed = pulled + got, pushed + sent
+            if not clash:
+                break                                 # else another device saved the same chat just now: join and retry
+        return {"pulled": pulled, "pushed": pushed}
+
+    def _round(self, local) -> tuple[int, int, bool]:
+        key = unb64(self.state["data_key"])
+        hashes, seen = self.state.setdefault("hashes", {}), self.state.setdefault("seen", {})
+        pulled = pushed = 0
+        # 16.0.4: once, everything. Before, edits of a chat never showed up as new here.
+        incoming = self._api().pull(self.state.get("last_pull", "") if self.state.get("resynced") else "")
         gone = local.deleted()
         here = {f"{k}:{i}": _digest(p) for k, i, p in local.items()} if any(r.get("deleted") for r in incoming) else {}
         for row in incoming:
-            slot = f"{row['kind']}:{row['item_id']}"
+            slot, at = f"{row['kind']}:{row['item_id']}", row.get("updated_at", "")
+            seen[slot], before = at, hashes.get(slot)
             try:
                 payload = None if row.get("deleted") else open_item(key, row["kind"], row["item_id"],
-                                                                     row["ciphertext"], row["nonce"])
+                                                                    row["ciphertext"], row["nonce"])
             except Exception:
                 continue                              # not ours to read (corrupt or a different key)
-            if row["kind"] == "keys" and payload is not None:
-                payload = local.merge_keys(payload)
-            digest = _digest(payload)
             if payload is None:
                 # Deleted on another device. A chat changed here since the last sync stays, and goes back up.
-                if slot not in here or here[slot] == hashes.get(slot):
-                    local.delete(row["kind"], row["item_id"], row.get("updated_at", ""))
-            elif not (row["kind"] == "chat" and row["item_id"] in gone
-                      and _stays_deleted(gone[row["item_id"]], payload, digest, hashes.get(slot),
-                                         row.get("updated_at", ""))):
+                if slot not in here or here[slot] == before:
+                    local.delete(row["kind"], row["item_id"], at)
+                hashes[slot] = _digest(None)
+            elif row["kind"] == "chat":
+                digest = _digest(payload)
+                if not (row["item_id"] in gone and _stays_deleted(gone[row["item_id"]], payload, digest, before, at)):
+                    digest = local.receive(row["item_id"], payload, before)
+                hashes[slot] = digest
+            else:
+                if row["kind"] == "keys":
+                    payload = local.merge_keys(payload)
                 local.write(row["kind"], row["item_id"], payload)
-            hashes[slot] = digest
-            self.state["last_pull"] = max(self.state.get("last_pull", ""), row.get("updated_at", ""))
-            pulled += 1
-        rows, sent, present = [], {}, set()
+                hashes[slot] = _digest(payload)
+            self.state["last_pull"] = max(self.state.get("last_pull", ""), at)
+            pulled += hashes[slot] != before
+        self.state["resynced"] = True
+        new, edits, digests, present, clash = [], [], {}, set(), False
         for kind, item_id, payload in local.items():
             slot = f"{kind}:{item_id}"
-            digest = _digest(payload)
+            digests[slot] = _digest(payload)
             present.add(slot)
-            if hashes.get(slot) == digest:
+            if hashes.get(slot) == digests[slot]:
                 continue
             ciphertext, nonce = seal_item(key, kind, item_id, payload)
-            rows.append({"user_id": self.state["user_id"], "kind": kind, "item_id": item_id,
-                         "ciphertext": ciphertext, "nonce": nonce, "deleted": False})
-            sent[slot] = digest
-        for row in self._api().push(rows):
-            self.state["last_pull"] = max(self.state.get("last_pull", ""), row.get("updated_at", ""))
-        hashes.update(sent)                           # only now: a push that failed must be tried again
-        pushed = len(rows)
+            (edits if slot in seen else new).append(
+                {"user_id": self.state["user_id"], "kind": kind, "item_id": item_id,
+                 "ciphertext": ciphertext, "nonce": nonce, "deleted": False})
+        # Never over something this device hasn't read: a new row only if there is none, an edit only of the version
+        # seen. last_pull doesn't move here, or a change another device made in between would be skipped.
+        saved = {f"{r['kind']}:{r['item_id']}": r for r in self._api().push_new(new)}
+        for row in edits:
+            slot = f"{row['kind']}:{row['item_id']}"
+            for back in self._api().push_edit(row, seen[slot]):
+                saved[slot] = back
+        for row in new + edits:
+            slot = f"{row['kind']}:{row['item_id']}"
+            if slot in saved:
+                hashes[slot], seen[slot] = digests[slot], saved[slot].get("updated_at", "")
+                pushed += 1
+            else:
+                seen.pop(slot, None)
+                clash = True
         nothing = _digest(None)
         for item_id in local.deleted():               # read again: this includes what another device deleted
             slot = f"chat:{item_id}"
             if slot in present or hashes.get(slot, nothing) == nothing:
                 continue                              # it's back on this device, or this server has no copy
             for row in self._api().push_deleted(self.state["user_id"], "chat", item_id):
-                self.state["last_pull"] = max(self.state.get("last_pull", ""), row.get("updated_at", ""))
+                seen[slot] = row.get("updated_at", "")
             hashes[slot] = nothing
             pushed += 1
         self._save()
-        return {"pulled": pulled, "pushed": pushed}
+        return pulled, pushed, clash
 
 
 def _digest(payload) -> str:
@@ -994,6 +1033,14 @@ class LocalData:
         from . import history
 
         return history.deleted_chats()
+
+    def receive(self, item_id: str, payload, synced: str | None) -> str:
+        """A chat from the account, joined with this device's copy. Returns the digest to remember."""
+        from . import history
+
+        if not re.fullmatch(r"[\w\-]{1,120}", item_id) or not isinstance(payload, dict):
+            return _digest(payload)
+        return history.receive(item_id, payload, synced)
 
     def delete(self, kind: str, item_id: str, at: str) -> None:
         from . import history

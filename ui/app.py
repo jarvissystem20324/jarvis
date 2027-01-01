@@ -3022,6 +3022,7 @@ class JarvisApp(EightUI, TenUI, ctk.CTk):
             self.jarvis.save_history()
         except Exception:
             pass
+        self._sync_soon()
         self.refresh_code_mode()
         self._end_stream(response.text)
         try:
@@ -3307,6 +3308,7 @@ class JarvisApp(EightUI, TenUI, ctk.CTk):
     # --- 15.0: automatic sync ------------------------------------------------------
 
     AUTO_SYNC_EVERY_MS = 10 * 60 * 1000
+    SYNC_AFTER_REPLY_MS = 15_000
     USAGE_EVERY_MS = 5 * 60 * 1000
 
     def _log_usage(self) -> None:
@@ -3337,6 +3339,27 @@ class JarvisApp(EightUI, TenUI, ctk.CTk):
             return
         self._sync_quietly()
 
+    def _sync_soon(self) -> None:
+        """After an answer: send the chat to the other devices once things are quiet for a moment."""
+        try:
+            if getattr(self, "_sync_timer", None):
+                self.after_cancel(self._sync_timer)
+            self._sync_timer = self.after(self.SYNC_AFTER_REPLY_MS, self._sync_quietly)
+        except tkinter.TclError:
+            pass
+
+    def _show_synced(self) -> None:
+        """Show what another device added to the open chat — never in the middle of an answer."""
+        from jarvis import history
+
+        try:
+            if self._busy or self._streaming:
+                return                           # kept: the next sync, soon after the answer, shows it
+            if self.jarvis.take_synced() or (self._shown_chat and history.current_name() != self._shown_chat):
+                self._render_conversation()
+        except Exception:
+            pass
+
     def _sync_quietly(self) -> None:
         """Never a dialog: a failure only shows on the status line, and the next round tries again."""
         from jarvis import account
@@ -3345,7 +3368,10 @@ class JarvisApp(EightUI, TenUI, ctk.CTk):
             acct = account.Account()
         except Exception:
             return
-        if not acct.signed_in or getattr(self, "_syncing", False):
+        if not acct.signed_in:
+            return
+        if getattr(self, "_syncing", False):
+            self._sync_soon()                    # one is running: what changed just now goes with the next
             return
         self._syncing = True
 
@@ -3371,6 +3397,7 @@ class JarvisApp(EightUI, TenUI, ctk.CTk):
                         self._refresh_chat_list()
                     except Exception:
                         pass
+                self._show_synced()
             safe_after(self, show)
 
         threading.Thread(target=work, daemon=True).start()

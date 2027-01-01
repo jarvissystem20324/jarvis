@@ -17,7 +17,7 @@ import 'supabase.dart';
 const _label = 'jarvis-data-key-v1';
 final _email = RegExp(r'^[^@\s]+@[^@\s]+\.[^@\s]+$');
 // What one server's session is made of; the other server's is kept in state['mirror'].
-const _sessionFields = ['user_id', 'access_token', 'refresh_token', 'expires_at', 'last_pull', 'hashes'];
+const _sessionFields = ['user_id', 'access_token', 'refresh_token', 'expires_at', 'last_pull', 'hashes', 'seen', 'resynced'];
 const _mirrorRetrySeconds = 3600;
 const _downSkipSeconds = 300;
 
@@ -474,18 +474,29 @@ class Account {
   Future<(int, int)> _syncOne() async {
     if (!signedIn) throw AccountError('Sign in to sync.');
     await _fresh();
+    var pulled = 0, pushed = 0;
+    for (var i = 0; i < 3; i++) {
+      final (got, sent, clash) = await _round();
+      pulled += got;
+      pushed += sent;
+      if (!clash) break; // else another device saved the same chat just now: join and try again
+    }
+    return (pulled, pushed);
+  }
+
+  Future<(int, int, bool)> _round() async {
     final key = unb64(state['data_key']);
     final hashes = Map<String, dynamic>.from(state['hashes'] ?? {});
-    var pulled = 0;
-    final incoming = await api.pull('${state['last_pull'] ?? ''}');
+    final seen = Map<String, dynamic>.from(state['seen'] ?? {});
+    final nothing = await digest(null);
+    var pulled = 0, pushed = 0, clash = false;
+    // 16.0.4: once, everything. Before, edits of a chat never showed up as new here.
+    final incoming = await api.pull(state['resynced'] == true ? '${state['last_pull'] ?? ''}' : '');
     final gone = await Store.deletedChats();
-    final here = <String, String>{
-      if (incoming.any((r) => r['deleted'] == true))
-        for (final chat in await Store.chats())
-          '${chat['_id']}': await digest(Map<String, dynamic>.from(chat)..remove('_id')),
-    };
     for (final row in incoming) {
-      final kind = '${row['kind']}', id = '${row['item_id']}';
+      final kind = '${row['kind']}', id = '${row['item_id']}', at = '${row['updated_at'] ?? ''}';
+      final slot = '$kind:$id', before = hashes[slot] as String?;
+      seen[slot] = at;
       Object? payload;
       try {
         payload = row['deleted'] == true ? null : await openItem(key, kind, id, row['ciphertext'], row['nonce']);
@@ -494,65 +505,83 @@ class Account {
       }
       if (kind == 'chat' && payload == null) {
         // Deleted on another device. A chat changed here since the last sync stays, and goes back up.
-        if (!here.containsKey(id) || here[id] == hashes['$kind:$id']) {
-          await Store.deleteChat(id, at: '${row['updated_at'] ?? ''}');
-        }
+        final here = await Store.readChat(id);
+        if (here == null || await digest(here) == before) await Store.deleteChat(id, at: at);
+        hashes[slot] = nothing;
       } else if (kind == 'chat') {
         final chat = Map<String, dynamic>.from(payload as Map);
-        if (!gone.containsKey(id) ||
-            !_staysDeleted(gone[id]!, chat, await digest(payload), hashes['$kind:$id'], '${row['updated_at'] ?? ''}')) {
-          await Store.writeChat(id, chat);
+        final theirs = await digest(payload);
+        hashes[slot] = gone.containsKey(id) && _staysDeleted(gone[id]!, chat, theirs, before, at)
+            ? theirs
+            : await Store.receiveChat(id, chat, before);
+      } else {
+        if (kind == 'keys' && payload is Map) {
+          final mine = await Store.keys();
+          final merged = <String, String>{
+            for (final e in payload.entries) if (keyNames.contains(e.key)) '${e.key}': '${e.value}',
+            ...mine, // a key set on this phone is never replaced
+          };
+          await Store.saveKeys(merged);
+          payload = merged;
         }
-      } else if (kind == 'keys' && payload is Map) {
-        final mine = await Store.keys();
-        final merged = <String, String>{
-          for (final e in payload.entries) if (keyNames.contains(e.key)) '${e.key}': '${e.value}',
-          ...mine, // a key set on this phone is never replaced
-        };
-        await Store.saveKeys(merged);
-        payload = merged;
+        hashes[slot] = await digest(payload);
       }
-      hashes['$kind:$id'] = await digest(payload);
-      final at = '${row['updated_at'] ?? ''}';
       if (at.compareTo('${state['last_pull'] ?? ''}') > 0) state['last_pull'] = at;
-      pulled++;
+      if (hashes[slot] != before) pulled++;
     }
-    final rows = <Map<String, dynamic>>[];
-    final present = <String>{};
+    state['resynced'] = true;
+    final present = <String>{}, digests = <String, String>{}, saved = <String, Map<String, dynamic>>{};
+    final fresh = <Map<String, dynamic>>[], edits = <Map<String, dynamic>>[];
     final local = <(String, String, Object)>[
       for (final chat in await Store.chats()) ('chat', '${chat['_id']}', Map<String, dynamic>.from(chat)..remove('_id')),
     ];
     final keys = await Store.keys();
     if (keys.isNotEmpty) local.add(('keys', 'keys', keys));
     for (final (kind, id, payload) in local) {
-      final d = await digest(payload);
+      final slot = '$kind:$id';
+      digests[slot] = await digest(payload);
       if (kind == 'chat') present.add(id);
-      if (hashes['$kind:$id'] == d) continue;
+      if (hashes[slot] == digests[slot]) continue;
       final (ciphertext, nonce) = await sealItem(key, kind, id, payload);
-      rows.add({'user_id': state['user_id'], 'kind': kind, 'item_id': id, 'ciphertext': ciphertext,
-                'nonce': nonce, 'deleted': false});
-      hashes['$kind:$id'] = d;
+      (seen.containsKey(slot) ? edits : fresh).add({'user_id': state['user_id'], 'kind': kind, 'item_id': id,
+        'ciphertext': ciphertext, 'nonce': nonce, 'deleted': false});
     }
-    for (final row in await api.push(rows)) {
-      final at = '${row['updated_at'] ?? ''}';
-      if (at.compareTo('${state['last_pull'] ?? ''}') > 0) state['last_pull'] = at;
+    // Never over something this phone hasn't read: a new row only if there is none, an edit only of the version seen.
+    // last_pull doesn't move here, or a change another device made in between would be skipped.
+    for (final row in await api.pushNew(fresh)) {
+      saved['${row['kind']}:${row['item_id']}'] = row;
     }
-    var removed = 0;
-    final nothing = await digest(null);
+    for (final row in edits) {
+      final slot = '${row['kind']}:${row['item_id']}';
+      for (final back in await api.pushEdit(row, '${seen[slot]}')) {
+        saved[slot] = back;
+      }
+    }
+    for (final row in [...fresh, ...edits]) {
+      final slot = '${row['kind']}:${row['item_id']}';
+      if (saved.containsKey(slot)) {
+        hashes[slot] = digests[slot];
+        seen[slot] = '${saved[slot]!['updated_at'] ?? ''}';
+        pushed++;
+      } else {
+        seen.remove(slot);
+        clash = true;
+      }
+    }
     for (final id in (await Store.deletedChats()).keys) {
       // Skip a chat that is back on this phone, and one this server has no copy of.
       if (present.contains(id) || (hashes['chat:$id'] ?? nothing) == nothing) continue;
       for (final row in await api.pushDeleted('${state['user_id']}', 'chat', id)) {
-        final at = '${row['updated_at'] ?? ''}';
-        if (at.compareTo('${state['last_pull'] ?? ''}') > 0) state['last_pull'] = at;
+        seen['chat:$id'] = '${row['updated_at'] ?? ''}';
       }
       hashes['chat:$id'] = nothing;
-      removed++;
+      pushed++;
     }
     state['hashes'] = hashes;
+    state['seen'] = seen;
     state['last_sync_at'] = _now();
     await _save();
-    return (pulled, rows.length + removed);
+    return (pulled, pushed, clash);
   }
 
   /// Is this server copy the chat that was deleted, and not one somebody continued on another device since?

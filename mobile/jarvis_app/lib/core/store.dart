@@ -9,6 +9,7 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:path_provider/path_provider.dart';
 
 import 'crypto.dart' show digest;
+import 'join.dart';
 
 const _secure = FlutterSecureStorage(aOptions: AndroidOptions(encryptedSharedPreferences: true));
 
@@ -70,6 +71,48 @@ class Store {
     final file = File('${(await _chatsDir()).path}/$id.json');
     final clean = Map<String, dynamic>.from(data)..remove('_id');
     await file.writeAsString(jsonEncode(clean));
+  }
+
+  static Future<Map<String, dynamic>?> readChat(String id) async {
+    if (!_goodId(id)) return null;
+    try {
+      return Map<String, dynamic>.from(
+          jsonDecode(await File('${(await _chatsDir()).path}/$id.json').readAsString()));
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Bring a chat from the account into this phone's copy without losing a message. [synced] is its digest when it
+  /// was last the same here and there. Returns the digest to remember; when it isn't this phone's own, the sync
+  /// sends the joined chat back up.
+  static Future<String> receiveChat(String id, Map<String, dynamic> remote, String? synced) async {
+    final theirs = await digest(remote);
+    final local = await readChat(id);
+    if (local == null || (local['messages'] as List? ?? []).isEmpty) {
+      await writeChat(id, remote);
+      return theirs;
+    }
+    final mine = await digest(local);
+    if (theirs == mine || theirs == synced) return theirs; // the same, or nothing new there: ours goes up
+    final unchanged = mine == synced;
+    final newer = !unchanged && '${local['saved'] ?? ''}'.compareTo('${remote['saved'] ?? ''}') > 0 ? local : remote;
+    final older = identical(newer, remote) ? local : remote;
+    final messages = unchanged
+        ? follow(local['messages'], remote['messages'])
+        : join(local['messages'], remote['messages']);
+    final result = {...newer, 'messages': messages};
+    if (identical(newer, remote)) {
+      for (final field in ['summary', 'instructions']) {
+        if ('${result[field] ?? ''}'.isEmpty) result[field] = older[field] ?? '';
+      }
+    }
+    final own = await digest(result);
+    if (own != mine) await writeChat(id, result);
+    // Nothing here that they don't have, apart from the old beginning: no need to send it back.
+    final rest = {...result}..remove('messages'), theirRest = {...remote}..remove('messages');
+    final same = jsonEncode(rest) == jsonEncode(theirRest) && endsWith(messages, remote['messages']);
+    return same ? own : theirs;
   }
 
   // Letters of every language: a chat called "Gezi planı" on the PC is "gezi-planı" here.
