@@ -185,7 +185,8 @@ def run(ctx: "cowork.Context") -> str:
     ctx.step(4)
     conclude = (f"{shield.RULE}\nConclude a research report that answers: “{goal[:1000]}”. From the notes only, write "
                 "'## Summary' (one paragraph) and then '## Bottom line' (2 or 3 sentences: the answer, and how sure it "
-                "is). Cite facts with the note's number like [2]. Same language as the request, and keep these two "
+                "is). Every number needs its note's number like [2]. If a note is about another kind of building, person or place "
+                "than the question, say so or leave it out. Same language as the request, and keep these two "
                 "headings as they are.\n\n")
     conclusion = ours("report", dive, conclude + shield.wrap(
         notes()[:NOTES_FOR_OURS - len(conclude)], "notes from web pages")[0])
@@ -196,7 +197,7 @@ def run(ctx: "cowork.Context") -> str:
             conclusion = patient.ask(conclude + shield.wrap(notes(), "notes from web pages")[0])
         except NoAnswer:
             conclusion, nobody = "No model could write a conclusion this time. The sections below are complete.", True
-    halves = re.split(r"^\s*#+\s*Bottom line\s*:?\s*$", re.sub(r"^\s*#+\s*Summary\s*:?\s*", "", conclusion, flags=re.I),
+    halves = re.split(r"^[\s#*]*Bottom line\b[\s:*]*", re.sub(r"^\s*#+\s*Summary\s*:?\s*", "", conclusion, flags=re.I),
                       maxsplit=1, flags=re.I | re.M)
     summary, bottom = halves[0], halves[1] if len(halves) > 1 else ""
     ctx.step(4, "done")

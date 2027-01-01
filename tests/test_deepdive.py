@@ -282,10 +282,18 @@ def test_it_does_not_wait_for_ever(world, no_waiting):
     assert job.status == "failed" and "busy" in job.error and len(no_waiting) <= 3
 
 
-def test_the_bottom_line_is_found_however_it_is_written(world):
-    world.answers["report"] = "## SUMMARY\n\nShort.\n\n## Bottom Line:\n\nYes."
+@pytest.mark.parametrize("end", ["## Bottom Line:\n\nYes.", "## Bottom line: Yes.", "**Bottom line:** Yes.", "Bottom line: Yes."])
+def test_the_bottom_line_is_found_however_it_is_written(world, end):
+    world.answers["report"] = "## SUMMARY\n\nShort; the bottom line comes later.\n\n" + end
     world.run()
-    assert world.report.index("Short.") < world.report.index("How does it work?") < world.report.index("Yes.")
+    assert world.report.index("Short;") < world.report.index("How does it work?") < world.report.index("Yes.")
+    assert world.report.count("Bottom line") == 1
+
+
+def test_our_model_is_told_to_cite_and_not_to_mix_cases(world):
+    world.run()
+    asked = world.calls[1][2][0]["content"]
+    assert "Every number needs its note's number" in asked and "another kind of building, person or place" in asked
 
 
 @pytest.mark.parametrize("goal", ["deep dive into the history of tea", "do a deep dive on solar"])

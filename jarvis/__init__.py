@@ -2,5 +2,5 @@
 
 from .assistant import Jarvis, JarvisResponse
 
-__version__ = "16.0.4"
+__version__ = "16.9.0q1"
 __all__ = ["Jarvis", "JarvisResponse", "__version__"]

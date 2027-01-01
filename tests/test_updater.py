@@ -38,6 +38,8 @@ from jarvis import updater
     ("16.0.2", "16.0.1", True),
     ("16.0.3", "16.0.2", True),
     ("16.0.4", "16.0.3", True),
+    ("16.9.0q1", "16.0.4", True),        # the preview of 17.0
+    ("17.0.0", "16.9.0q1", True),
     ("15.3.1", "15.4.21q1", False),
 ])
 def test_version_ordering(candidate, current, newer):
