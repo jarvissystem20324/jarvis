@@ -143,6 +143,17 @@ speak, let go, and the words are typed where your cursor is.
 six sample rows, answers with a small query, and JARVIS runs that query
 itself — so a sum is a sum, not an estimate.
 
+## What's new in 17.0
+
+- **Live interpreter:** `/interpreter` opens a full-screen window. Hold Space (or the button) and speak Turkish or
+  English; the other language appears large and is read out. V switches the voice off, Esc closes it.
+- **Jobs from the phone, said or photographed:** on the phone's "Do it on my PC" screen, tap the microphone to say a
+  job, or add up to 3 photos. Words like "table" or "slides" decide what the photos become; without them it's a Word
+  document. What can't be read is marked `[unreadable]`. JARVIS on both the phone and the PC must be 17.0 or newer.
+- **Deep Dive:** `/deepdive <question>` reads up to 18 web pages and writes a long report with numbered sources, in Word
+  and PDF. It's for JARVIS Pro accounts, 2 a day. JARVIS 2.5 Lite plans it and writes the conclusion; when its free GPU
+  time is used up, the free models do those steps too, and the report says so.
+
 ## What's new in 10.0 — 282 features, all of them in the window
 
 - **Every command is in the window.** The Tools page has a tile and a form for each command; Ctrl+K jumps to any page or tool; suggestions appear under the chat box. (Clear chat moved to Ctrl+Shift+K.)
