@@ -9,6 +9,9 @@
 //   5. gives the request back if the model couldn't answer.
 // The Hugging Face token lives only here (secret JARVIS25_HF_TOKEN), never in the app.
 // {"action": "status"} returns what's left without using a request.
+//
+// 17.0, Deep Dive (Pro): {"mode": "deepdive", "step": "plan" | "report", "dive": "<uuid>", "messages": [...]}. The
+// two steps our model does in a dive have their own counter (supabase/deepdive.sql) and shorter answers.
 
 import { createClient } from "jsr:@supabase/supabase-js@2";
 
@@ -21,6 +24,8 @@ const MAX_CHARS = 12000;
 // Answer length in tokens: enough for a whole small program. The Space asks ZeroGPU for a slot that
 // fits this (~12 s + tokens / 28 per s, so ~65 s), and the free GPU quota is shared by every beta user.
 const ANSWER_TOKENS = 1500;
+const DEEPDIVE_TOKENS: Record<string, number> = { plan: 300, report: 1200 };    // about 23 s and 55 s of GPU time
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 // Supabase ends a function at 150 s (free plan wall clock and the request idle timeout). Give up on
 // the Space well before that so there is always time to refund the request and answer the app;
 // a function killed by the platform would keep the user's request without giving an answer.
@@ -58,13 +63,13 @@ function cleanMessages(raw: unknown): Message[] | null {
 }
 
 // Gradio's API: start a call, then read its result stream (event: complete / event: error).
-async function askSpace(messages: Message[], deadline: number): Promise<string> {
+async function askSpace(messages: Message[], deadline: number, tokens = ANSWER_TOKENS): Promise<string> {
   const headers = { Authorization: `Bearer ${HF_TOKEN}`, "Content-Type": "application/json" };
   const left = () => Math.max(deadline - Date.now(), 1_000);
   const start = await fetch(`${SPACE}/gradio_api/call/reply`, {
     method: "POST",
     headers,
-    body: JSON.stringify({ data: [JSON.stringify(messages), ANSWER_TOKENS] }),
+    body: JSON.stringify({ data: [JSON.stringify(messages), tokens] }),
     signal: AbortSignal.timeout(Math.min(20_000, left())),
   });
   if (!start.ok) throw new Error(`space start ${start.status}`);
@@ -89,6 +94,47 @@ async function askSpace(messages: Message[], deadline: number): Promise<string> 
   }
   if (answer === null || !answer.trim()) throw new Error("space gave no answer");
   return answer.trim();
+}
+
+function whatWentWrong(error: unknown, deadline: number) {
+  const text = String(error);
+  const slow = error instanceof DOMException && error.name === "TimeoutError" && Date.now() >= deadline - 2_000;
+  // The free GPU time of the day is used up (ZeroGPU quota, shared by every beta user).
+  const outOfGpu = /zerogpu quota|exceeded your .*quota/i.test(text);
+  const back = text.match(/try again in (\d+):(\d\d):\d\d/i);
+  const wait = back ? (Number(back[1]) >= 1 ? `about ${Number(back[1])} h` : `about ${Number(back[2])} min`) : "a few hours";
+  return { outOfGpu, slow, wait };
+}
+
+const DIVE_REFUSALS: Record<string, [number, string]> = {
+  pro_only: [403, "Deep Dive is for JARVIS Pro accounts."],
+  limit: [429, "You've used your 2 Deep Dives today."],
+  bad_step: [400, "This Deep Dive can't do that step."],
+};
+
+// One of the two steps our model does in a Deep Dive. When it fails, the app lets the free models do the step.
+// deno-lint-ignore no-explicit-any
+async function deepDive(admin: any, userId: string, body: Record<string, unknown>, deadline: number): Promise<Response> {
+  const step = String(body.step ?? ""), dive = String(body.dive ?? "");
+  const messages = cleanMessages(body.messages);
+  if (!DEEPDIVE_TOKENS[step] || !UUID.test(dive) || !messages) return reply({ error: "bad_request" }, 400);
+  const { data, error } = await admin.rpc("deepdive_take", { p_user: userId, p_dive: dive, p_step: step });
+  const taken = Array.isArray(data) ? data[0] : data;
+  if (error || !taken) return reply({ error: "server", message: "Deep Dive isn't available right now." }, 500);
+  if (!taken.allowed) {
+    const [status, message] = DIVE_REFUSALS[taken.reason] ?? [400, "Deep Dive isn't available right now."];
+    return reply({ error: taken.reason, message, remaining: taken.remaining, limit: 2 }, status);
+  }
+  try {
+    const answer = await askSpace(messages, deadline, DEEPDIVE_TOKENS[step]);
+    return reply({ reply: answer, remaining: taken.remaining, limit: 2 });
+  } catch (error) {
+    await admin.rpc("deepdive_refund", { p_user: userId, p_dive: dive, p_step: step });
+    console.error("jarvis25 deepdive:", String(error));
+    const { outOfGpu, slow } = whatWentWrong(error, deadline);
+    return reply({ error: outOfGpu ? "out_of_gpu" : slow ? "too_slow" : "resting",
+      message: "JARVIS 2.5 Lite couldn't do this step right now." }, 503);
+  }
 }
 
 Deno.serve(async (req) => {
@@ -146,6 +192,7 @@ Deno.serve(async (req) => {
   }
 
   const mode = String(body.mode ?? "chat").toLowerCase();
+  if (mode === "deepdive") return await deepDive(admin, user.id, body, deadline);
   if (NO_BETA_MODES.has(mode)) {
     return reply({ error: "no_code_mode", message: "JARVIS 2.5 Lite beta is for chat; Code mode isn't part of it." }, 403);
   }
@@ -177,12 +224,7 @@ Deno.serve(async (req) => {
   } catch (error) {
     if (!isAdmin) await admin.rpc("beta_refund", { p_user: user.id });
     console.error("jarvis25:", String(error));
-    const text = String(error);
-    const slow = error instanceof DOMException && error.name === "TimeoutError" && Date.now() >= deadline - 2_000;
-    // The free GPU time of the day is used up (ZeroGPU quota, shared by every beta user).
-    const outOfGpu = /zerogpu quota|exceeded your .*quota/i.test(text);
-    const back = text.match(/try again in (\d+):(\d\d):\d\d/i);
-    const wait = back ? (Number(back[1]) >= 1 ? `about ${Number(back[1])} h` : `about ${Number(back[2])} min`) : "a few hours";
+    const { outOfGpu, slow, wait } = whatWentWrong(error, deadline);
     return reply({
       error: outOfGpu ? "out_of_gpu" : slow ? "too_slow" : "resting",
       remaining: isAdmin ? LIMIT : remaining + 1,
